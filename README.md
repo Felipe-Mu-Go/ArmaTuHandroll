@@ -24,7 +24,10 @@ Antes de publicar la nueva versión de Apps Script:
 1. En **Propiedades de la secuencia de comandos**, configura `TRANSFER_BANK`,
    `TRANSFER_ACCOUNT_TYPE`, `TRANSFER_ACCOUNT_NUMBER`, `TRANSFER_HOLDER` y
    `TRANSFER_HOLDER_RUT` con los datos que se mostrarán a tus clientes.
-   `TRANSFER_EMAIL` es opcional. Guarda estos valores en Apps Script.
+   `TRANSFER_EMAIL` es opcional. Guarda estos valores en Apps Script. Agrega
+   `ORDERS_SPREADSHEET_ID` con el ID de la hoja de ese entorno, el texto entre
+   `/d/` y `/edit` en la URL de Google Sheets. Para pruebas, usa el ID de la
+   hoja de prueba.
 2. En **Hoja 1**, reserva la columna L con el encabezado `checkout_flow`.
    En **PAYMENTS**, reserva la H con el encabezado `bank_reference`.
    Conserva las columnas y filas existentes.

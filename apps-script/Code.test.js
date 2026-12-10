@@ -63,12 +63,20 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   };
   const lockStats = { waits: 0, releases: 0, held: false };
   const scriptProperties = {
+    ORDERS_SPREADSHEET_ID: "orders-sheet-test",
     WEBPAY_CALLBACK_SECRET: "callback-secret"
   };
   const sandbox = {
     console,
     encodeURIComponent,
-    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, flush: () => {} },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => spreadsheet,
+      openById: (id) => {
+        assert.equal(id, "orders-sheet-test");
+        return spreadsheet;
+      },
+      flush: () => {}
+    },
     Utilities: { formatDate: () => "2026-09-08 00:00:00", getUuid: () => "uuid" },
     LockService: {
       getScriptLock: () => ({
@@ -856,6 +864,17 @@ test("checkout saves the order once before returning transfer instructions", () 
   assert.equal(getDetails().amount, 12500);
   assert.equal(verifyTransfer(state).success, true);
   assert.equal(getDetails().success, false);
+});
+
+test("a web app needs no active sheet and refuses writes without its configured spreadsheet", () => {
+  const state = transferHarness();
+  state.sandbox.SpreadsheetApp.getActiveSpreadsheet = () => { throw new Error("No active sheet"); };
+  assert.equal(createTransferOrder(state).success, true);
+  delete state.scriptProperties.ORDERS_SPREADSHEET_ID;
+  const response = createTransferOrder(state, "PED-22222");
+  assert.equal(response.success, false);
+  assert.match(response.message, /ORDERS_SPREADSHEET_ID/);
+  assert.equal(state.orders.rows.length, 3);
 });
 
 test("missing bank settings block new orders and old clients cannot create Webpay orders", () => {
