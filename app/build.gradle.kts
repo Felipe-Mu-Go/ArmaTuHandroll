@@ -4,6 +4,12 @@ plugins {
     id("com.google.gms.google-services")
 }
 
+val transferTestEndpoint = providers.gradleProperty("armaTestAppsScriptUrl").orElse("").get()
+require(transferTestEndpoint.isEmpty() ||
+    Regex("https://script\\.google\\.com/macros/s/[A-Za-z0-9_-]+/exec").matches(transferTestEndpoint)) {
+    "armaTestAppsScriptUrl debe ser la URL /exec de una implementación de Apps Script"
+}
+
 android {
     namespace = "com.armatuhandroll"
     compileSdk = 34
@@ -14,6 +20,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "APPS_SCRIPT_OVERRIDE", "\"\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,6 +29,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "APPS_SCRIPT_OVERRIDE", "\"$transferTestEndpoint\"")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -39,6 +49,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"

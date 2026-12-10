@@ -6,6 +6,7 @@ internal enum class RejectionReason(val storageValue: String, val displayName: S
     HIGH_DEMAND("high_demand", "Alta demanda / tiempo de espera excesivo"),
     TECHNICAL_ISSUE("technical_issue", "Problema técnico"),
     INVALID_ORDER("invalid_order", "Problema con el pedido"),
+    TRANSFER_NOT_RECEIVED("transfer_not_received", "No se recibió la transferencia"),
     OTHER("other", "Otro motivo");
 
     companion object {

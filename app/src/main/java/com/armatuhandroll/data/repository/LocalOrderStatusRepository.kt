@@ -14,7 +14,10 @@ internal class LocalOrderStatusRepository : OrderStatusRepository {
         }
 
         return if (order != null) {
-            Result.success(OrderStatusUpdate(order.status, order.rejectionReason, order.rejectionDetail))
+            Result.success(OrderStatusUpdate(
+                order.status, order.rejectionReason, order.rejectionDetail,
+                order.paymentStatus, order.paymentMethod
+            ))
         } else {
             Result.failure(
                 NoSuchElementException(

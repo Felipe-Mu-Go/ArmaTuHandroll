@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -16,29 +20,48 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.armatuhandroll.core.util.formatPrice
+import com.armatuhandroll.domain.model.BankTransferDetails
 import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.ui.AppBackground
 import com.armatuhandroll.ui.components.IngredientGlassCard
 import com.armatuhandroll.ui.components.ConnectivityBanner
+import java.net.URLEncoder
+import kotlinx.coroutines.launch
+
+private const val BUSINESS_WHATSAPP_NUMBER = "56957348131"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OrderDetailScreen(
     isConnected: Boolean,
     order: OrderHistoryItem,
-    status: OrderStatus,
+    loadTransferDetails: suspend (String) -> Result<BankTransferDetails>,
     onBack: () -> Unit
 ) {
+    val status = order.status
+    val canSendProof = status == OrderStatus.PENDING_REVIEW &&
+        order.paymentMethod == "transfer" && order.paymentStatus != "confirmed"
+    val snackbar = remember { SnackbarHostState() }
     AppBackground {
         Scaffold(
             containerColor = Color.Transparent,
             contentColor = Color.White,
+            snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 CenterAlignedTopAppBar(
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -100,8 +123,83 @@ internal fun OrderDetailScreen(
                     )
                     DetailField("Productos", order.productsSummary)
                 }
+                if (canSendProof) {
+                    TransferInstructions(order, isConnected, loadTransferDetails, snackbar)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun TransferInstructions(
+    order: OrderHistoryItem,
+    isConnected: Boolean,
+    loadTransferDetails: suspend (String) -> Result<BankTransferDetails>,
+    snackbar: SnackbarHostState
+) {
+    val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    var details by remember(order.orderNumber) { mutableStateOf<BankTransferDetails?>(null) }
+    var failed by remember(order.orderNumber) { mutableStateOf(false) }
+    var retry by remember(order.orderNumber) { mutableStateOf(0) }
+    LaunchedEffect(order.orderNumber, isConnected, retry) {
+        if (!isConnected) return@LaunchedEffect
+        failed = false
+        loadTransferDetails(order.orderNumber).fold(
+            onSuccess = {
+                details = it.takeIf { account -> account.amount == order.totalPaid }
+                failed = details == null
+            },
+            onFailure = { details = null; failed = true }
+        )
+    }
+
+    IngredientGlassCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+        Text("Transferencia bancaria", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Si ya transferiste, envía el comprobante. Revisaremos el abono antes de preparar tu pedido.")
+        val account = details
+        when {
+            !isConnected -> Text("Conéctate para consultar los datos de transferencia.")
+            account != null -> {
+                DetailField("Monto exacto", formatPrice(account.amount))
+                DetailField("Banco", account.bank)
+                DetailField("Tipo de cuenta", account.accountType)
+                DetailField("Número de cuenta", account.accountNumber)
+                DetailField("Titular", account.holder)
+                DetailField("RUT", account.holderRut)
+                if (account.email.isNotBlank()) DetailField("Correo", account.email)
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(account.accountNumber))
+                    scope.launch { snackbar.showSnackbar("Número de cuenta copiado") }
+                }) { Text("Copiar cuenta") }
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(account.holderRut))
+                    scope.launch { snackbar.showSnackbar("RUT copiado") }
+                }) { Text("Copiar RUT") }
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(account.amount.toString()))
+                    scope.launch { snackbar.showSnackbar("Monto copiado") }
+                }) { Text("Copiar monto") }
+            }
+            failed -> {
+                Text("Los datos bancarios no están disponibles.")
+                OutlinedButton(onClick = { retry++ }) { Text("Reintentar") }
+            }
+            else -> Text("Consultando datos bancarios…")
+        }
+        Button(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = isConnected,
+            onClick = {
+                val message = "Hola, adjunto el comprobante de mi pedido ${order.orderNumber} por ${formatPrice(order.totalPaid)}."
+                val encodedMessage = URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+                runCatching { uriHandler.openUri("https://wa.me/$BUSINESS_WHATSAPP_NUMBER?text=$encodedMessage") }
+                    .onFailure { scope.launch { snackbar.showSnackbar("No pudimos abrir WhatsApp. Escríbenos al +$BUSINESS_WHATSAPP_NUMBER.") } }
+            }
+        ) { Text("Enviar comprobante por WhatsApp") }
+        Text("Adjunta el comprobante en el chat y envíalo.")
     }
 }
 

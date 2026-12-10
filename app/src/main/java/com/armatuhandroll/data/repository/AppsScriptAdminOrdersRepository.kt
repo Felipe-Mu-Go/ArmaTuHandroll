@@ -154,7 +154,12 @@ internal class AppsScriptAdminOrdersRepository(
         }
     }
 
-    override suspend fun confirmTransfer(orderNumber: String): Result<AdminPayment> = withContext(Dispatchers.IO) {
+    override suspend fun confirmTransfer(
+        orderNumber: String,
+        proofReceived: Boolean,
+        receivedAmount: Int,
+        bankReference: String
+    ): Result<AdminPayment> = withContext(Dispatchers.IO) {
         runCatching {
             val connection = URL(endpointUrl).openConnection() as HttpURLConnection
             try {
@@ -163,12 +168,17 @@ internal class AppsScriptAdminOrdersRepository(
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 connection.connectTimeout = TIMEOUT_MILLIS
                 connection.readTimeout = TIMEOUT_MILLIS
-                val request = JSONObject().put("action", "confirmTransfer")
-                    .put("orderNumber", orderNumber).put("installationId", installationId)
+                val request = JSONObject().put("action", "verifyTransferAndPrepare")
+                    .put("orderNumber", orderNumber)
+                    .put("installationId", installationId)
+                    .put("proofReceived", proofReceived)
+                    .put("receivedAmount", receivedAmount)
+                    .put("bankReference", bankReference)
                 connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
                 check(connection.responseCode in 200..299) { "Error confirmando transferencia. HTTP ${connection.responseCode}" }
                 val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
                 check(payload.optBoolean("success")) { payload.optString("message", "No fue posible confirmar la transferencia") }
+                check(payload.optString("status") == OrderStatus.PREPARING.storageValue) { "No se pudo iniciar la preparación" }
                 payload.getJSONObject("payment").toAdminPayment()
             } finally { connection.disconnect() }
         }
@@ -206,7 +216,8 @@ internal class AppsScriptAdminOrdersRepository(
         paymentMethod = optString("paymentMethod"),
         paidAmount = optInt("paidAmount"),
         rejectionReason = RejectionReason.fromStorageValue(optString("rejectionReason")),
-        rejectionDetail = optString("rejectionDetail")
+        rejectionDetail = optString("rejectionDetail"),
+        transferVerificationRequired = optBoolean("transferVerificationRequired")
     )
 
     private fun mapStatus(remoteStatus: String): OrderStatus {

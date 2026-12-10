@@ -68,7 +68,7 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   const sandbox = {
     console,
     encodeURIComponent,
-    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet },
+    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, flush: () => {} },
     Utilities: { formatDate: () => "2026-09-08 00:00:00", getUuid: () => "uuid" },
     LockService: {
       getScriptLock: () => ({
@@ -97,7 +97,7 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(`${__dirname}/Code.gs`, "utf8"), sandbox);
   sandbox.getWebpayConfig_ = () => ({ commerceCode: "commerce", apiKey: "secret" });
-  return { sandbox, transactions, payments, lockStats, scriptProperties };
+  return { sandbox, orders, transactions, payments, lockStats, scriptProperties };
 }
 
 const tests = [];
@@ -805,6 +805,133 @@ for (const specialOrder of ["__proto__", "constructor"]) {
     assert.equal(payments[specialOrder].amount, 12500);
   });
 }
+
+function transferHarness() {
+  const state = harness();
+  state.sandbox.isAdminDeviceAuthorized_ = (id) => id === "ADMIN";
+  state.transactions.rows.splice(1);
+  state.payments.rows.splice(1);
+  Object.assign(state.scriptProperties, {
+    TRANSFER_BANK: "Banco de prueba",
+    TRANSFER_ACCOUNT_TYPE: "Vista",
+    TRANSFER_ACCOUNT_NUMBER: "001234",
+    TRANSFER_HOLDER: "Titular de prueba",
+    TRANSFER_HOLDER_RUT: "RUT de prueba"
+  });
+  return state;
+}
+
+function postTransfer(state, payload) {
+  return JSON.parse(state.sandbox.doPost({ postData: { contents: JSON.stringify(payload) } }).text);
+}
+
+function createTransferOrder(state, orderNumber = "PED-12345") {
+  return postTransfer(state, {
+    action: "createTransferOrder",
+    order: {
+      pedido_numero: orderNumber, productos: "Handroll x1",
+      cantidad_total: 1, total_pagado: 12500, nombre_usuario: "Cliente"
+    }
+  });
+}
+
+function verifyTransfer(state, changes = {}) {
+  return postTransfer(state, {
+    action: "verifyTransferAndPrepare", orderNumber: "PED-12345", installationId: "ADMIN",
+    proofReceived: true, receivedAmount: 12500, bankReference: "00ab-1", ...changes
+  });
+}
+
+test("checkout saves the order once before returning transfer instructions", () => {
+  const state = transferHarness();
+  const getDetails = () => JSON.parse(state.sandbox.doGet({
+    parameter: { action: "transferDetails", orderNumber: "PED-12345" }
+  }).text);
+  assert.equal(getDetails().success, false);
+  assert.equal(createTransferOrder(state).transferCheckout, true);
+  assert.equal(createTransferOrder(state).success, true);
+  assert.equal(state.orders.rows.length, 3);
+  assert.equal(state.orders.rows[2][7], "pending_review");
+  assert.equal(getDetails().account.accountNumber, "001234");
+  assert.equal(getDetails().amount, 12500);
+  assert.equal(verifyTransfer(state).success, true);
+  assert.equal(getDetails().success, false);
+});
+
+test("missing bank settings block new orders and old clients cannot create Webpay orders", () => {
+  const state = transferHarness();
+  delete state.scriptProperties.TRANSFER_ACCOUNT_NUMBER;
+  assert.equal(createTransferOrder(state).success, false);
+  assert.equal(postTransfer(state, { pedido_numero: "PED-12345", total_pagado: 12500 }).success, false);
+  assert.equal(postTransfer(state, { action: "createWebpayTransaction", orderNumber: "ORDER-1" }).success, false);
+  assert.equal(state.orders.rows.length, 2);
+});
+
+test("unverified orders stay in review and cannot use the legacy preparation or payment actions", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  for (const changes of [
+    { proofReceived: false }, { proofReceived: "true" }, { receivedAmount: 12499 },
+    { bankReference: "" }, { installationId: "CLIENT" }
+  ]) {
+    assert.equal(verifyTransfer(state, changes).success, false);
+  }
+  for (const [action, fields] of [
+    ["registerPayment", { paymentMethod: "cash" }],
+    ["registerPayment", { paymentMethod: "transfer" }],
+    ["confirmTransfer", {}],
+    ["reportTransfer", {}],
+    ["updateOrderStatus", { newStatus: "accepted" }],
+    ["updateOrderStatus", { newStatus: "preparing" }]
+  ]) {
+    assert.equal(postTransfer(state, { action, orderNumber: "PED-12345", installationId: "ADMIN", ...fields }).success, false);
+  }
+  assert.equal(state.orders.rows[2][7], "pending_review");
+  assert.equal(state.payments.rows.length, 1);
+});
+
+test("manual verification starts preparation once and prevents reusing a bank operation", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  createTransferOrder(state, "PED-22222");
+  assert.equal(verifyTransfer(state).status, "preparing");
+  assert.equal(verifyTransfer(state, { bankReference: "00 AB-1" }).status, "preparing");
+  assert.equal(state.payments.rows.length, 2);
+  assert.equal(state.orders.rows[2][7], "preparing");
+  assert.equal(verifyTransfer(state, { orderNumber: "PED-22222" }).success, false);
+  assert.equal(state.orders.rows[3][7], "pending_review");
+});
+
+test("a retry after a partial write completes preparation with the recorded payment", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  const getRange = state.orders.getRange.bind(state.orders);
+  state.orders.getRange = (...args) => {
+    const range = getRange(...args);
+    if (args[0] === 3 && args[1] === 8) {
+      range.setValue = () => { throw new Error("Failed to persist order status"); };
+    }
+    return range;
+  };
+  assert.equal(verifyTransfer(state).success, false);
+  assert.equal(state.payments.rows.length, 2);
+  assert.equal(state.orders.rows[2][7], "pending_review");
+  state.orders.getRange = getRange;
+  assert.equal(verifyTransfer(state).status, "preparing");
+  assert.equal(state.payments.rows.length, 2);
+});
+
+test("an unpaid order can be rejected for a missing transfer and cannot be verified later", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  const response = postTransfer(state, {
+    action: "rejectOrder", orderNumber: "PED-12345", installationId: "ADMIN", reason: "transfer_not_received"
+  });
+  assert.equal(response.status, "rejected");
+  assert.equal(response.rejectionReason, "transfer_not_received");
+  assert.equal(verifyTransfer(state).success, false);
+  assert.equal(state.payments.rows.length, 1);
+});
 
 let passed = 0;
 for (const { name, operation } of tests) {
