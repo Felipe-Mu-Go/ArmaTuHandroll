@@ -7,6 +7,7 @@ import com.armatuhandroll.domain.model.RejectionReason
 import com.armatuhandroll.domain.repository.OrderStatusRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -67,31 +68,7 @@ internal class RemoteOrderStatusRepository(
                         reader.readText()
                     }
                     val payload = JSONObject(responseBody)
-                    val statusValue = payload.optString("status")
-                        .trim()
-
-                    if (statusValue.isEmpty()) {
-                        throw IllegalStateException(
-                            "La respuesta remota no contiene un estado válido"
-                        )
-                    }
-
-                    val status = OrderStatus.values().firstOrNull {
-                        it.storageValue == statusValue ||
-                            it.displayName.equals(statusValue, ignoreCase = true)
-                    } ?: throw IllegalStateException(
-                        "La respuesta remota contiene un estado desconocido"
-                    )
-
-                    OrderStatusUpdate(
-                        status = status,
-                        rejectionReason = RejectionReason.fromStorageValue(payload.optString("rejectionReason")),
-                        rejectionDetail = payload.optString("rejectionDetail").trim(),
-                        paymentStatus = payload.optString("paymentStatus", "pending"),
-                        paymentMethod = payload.optString("paymentMethod")
-                    ).also {
-                        Log.d(TAG, "Estado remoto resuelto: $orderNumber")
-                    }
+                    payload.toStatusUpdate()
                 } finally {
                     connection?.disconnect()
                 }
@@ -99,6 +76,51 @@ internal class RemoteOrderStatusRepository(
                 Log.e(TAG, "Error consultando estado remoto: $orderNumber")
             }
         }
+    }
+
+    override suspend fun getStatuses(orderNumbers: List<String>): Result<Map<String, OrderStatusUpdate>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = URL(endpointUrl).openConnection() as HttpURLConnection
+                try {
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
+                    connection.connectTimeout = CONNECTION_TIMEOUT_MILLIS
+                    connection.readTimeout = READ_TIMEOUT_MILLIS
+                    connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    val request = JSONObject().put("action", "listOrderStatuses")
+                        .put("orderNumbers", JSONArray(orderNumbers))
+                    connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
+                    check(connection.responseCode in 200..299)
+                    val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    check(payload.getBoolean("success"))
+                    val orders = payload.getJSONArray("orders")
+                    buildMap {
+                        for (index in 0 until orders.length()) {
+                            val order = orders.getJSONObject(index)
+                            runCatching { order.toStatusUpdate() }.getOrNull()?.let { update ->
+                                put(order.getString("orderNumber"), update)
+                            }
+                        }
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+        }
+
+    private fun JSONObject.toStatusUpdate(): OrderStatusUpdate {
+        val remote = getString("status").trim()
+        val status = if (remote == "ready") OrderStatus.READY_FOR_PICKUP else OrderStatus.values().firstOrNull {
+            it.storageValue == remote || it.displayName.equals(remote, ignoreCase = true)
+        } ?: error("La respuesta remota contiene un estado desconocido")
+        return OrderStatusUpdate(
+            status = status,
+            rejectionReason = RejectionReason.fromStorageValue(optString("rejectionReason")),
+            rejectionDetail = optString("rejectionDetail").trim(),
+            paymentStatus = optString("paymentStatus", "pending"),
+            paymentMethod = optString("paymentMethod")
+        )
     }
 
     private companion object {

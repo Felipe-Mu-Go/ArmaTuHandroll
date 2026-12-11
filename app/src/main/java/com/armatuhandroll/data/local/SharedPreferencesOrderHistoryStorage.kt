@@ -33,12 +33,18 @@ internal class SharedPreferencesOrderHistoryStorage(
     }
 
     override fun save(items: List<OrderHistoryItem>) {
-        runCatching {
-            val jsonItems = JSONArray()
-            items.forEach { jsonItems.put(it.toJson()) }
-            preferences.edit().putString(KEY_ORDER_HISTORY, jsonItems.toString()).apply()
+        preferences.edit().putString(KEY_ORDER_HISTORY, serialize(items)).apply()
+    }
+
+    override fun saveImmediately(items: List<OrderHistoryItem>) {
+        check(preferences.edit().putString(KEY_ORDER_HISTORY, serialize(items)).commit()) {
+            "No se pudo guardar el historial de pedidos en el teléfono."
         }
     }
+
+    private fun serialize(items: List<OrderHistoryItem>): String = JSONArray().apply {
+        items.forEach { put(it.toJson()) }
+    }.toString()
 
     override fun clear() {
         runCatching { preferences.edit().remove(KEY_ORDER_HISTORY).apply() }
