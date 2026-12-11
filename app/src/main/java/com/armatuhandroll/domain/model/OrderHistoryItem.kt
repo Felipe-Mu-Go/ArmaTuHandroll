@@ -14,3 +14,11 @@ internal data class OrderHistoryItem(
     val paymentStatus: String = "pending",
     val paymentMethod: String = ""
 )
+
+internal val OrderHistoryItem.needsStatusRefresh: Boolean
+    get() = when (status) {
+        OrderStatus.DELIVERED -> !paymentStatus.equals("confirmed", ignoreCase = true)
+        OrderStatus.REJECTED -> rejectionReason == null
+        OrderStatus.CANCELLED -> false
+        else -> true
+    }

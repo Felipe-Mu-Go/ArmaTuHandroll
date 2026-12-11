@@ -40,6 +40,7 @@ import com.armatuhandroll.data.repository.RemoteOrderStatusRepository
 import com.armatuhandroll.domain.cart.CartManager
 import com.armatuhandroll.domain.history.OrderHistoryManager
 import com.armatuhandroll.domain.model.OrderHistoryItem
+import com.armatuhandroll.domain.model.needsStatusRefresh
 import com.armatuhandroll.domain.model.OrderRequest
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.model.ProductCustomizationConfig
@@ -490,7 +491,7 @@ internal fun AppNavigation(
         }
         composable(AppRoutes.ORDER_HISTORY) {
             val activeOrderNumbers = OrderHistoryManager.items
-                .filter { it.status !in FINAL_ORDER_STATES || (it.status == OrderStatus.REJECTED && it.rejectionReason == null) }
+                .filter { it.needsStatusRefresh }
                 .map { it.orderNumber }
 
             LaunchedEffect(isConnected, activeOrderNumbers) {
@@ -527,7 +528,7 @@ internal fun AppNavigation(
             if (order == null) {
                 navController.popBackStack()
             } else {
-                val needsRefresh = order.status !in FINAL_ORDER_STATES || (order.status == OrderStatus.REJECTED && order.rejectionReason == null)
+                val needsRefresh = order.needsStatusRefresh
                 LaunchedEffect(order.orderNumber, isConnected, needsRefresh) {
                     while (isActive && isConnected && needsRefresh) {
                         if (isConnected) {
