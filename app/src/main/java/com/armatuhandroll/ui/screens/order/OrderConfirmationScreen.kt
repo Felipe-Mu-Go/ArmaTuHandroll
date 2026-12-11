@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -14,6 +14,7 @@ import com.armatuhandroll.core.util.formatPrice
 import com.armatuhandroll.ui.AppBackground
 import com.armatuhandroll.ui.components.IngredientGlassCard
 import com.armatuhandroll.ui.components.ConnectivityBanner
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -23,11 +24,15 @@ internal fun OrderConfirmationScreen(
     totalPaid: Int,
     totalProducts: Int,
     orderNumber: String,
-    productsSummary: String,
     username: String,
-    onContinueToPayment: () -> Unit
+    submitOrder: suspend () -> Result<Unit>,
+    onOrderSaved: () -> Unit
 ) {
     val estimatedTimeMinutes = totalProducts * 5
+    val scope = rememberCoroutineScope()
+    var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = isSubmitting) {}
 
     AppBackground {
         Scaffold(
@@ -87,16 +92,28 @@ internal fun OrderConfirmationScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Tiempo estimado: $estimatedTimeMinutes minutos",
+                        text = "Preparación estimada tras verificar el pago: $estimatedTimeMinutes minutos",
                         style = MaterialTheme.typography.bodyLarge
                     )
                 }
                     Spacer(modifier = Modifier.weight(1f))
+                    errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Button(
                     onClick = {
-                        if (isConnected && isConnectionAvailable()) onContinueToPayment()
+                        if (!isSubmitting && isConnected && isConnectionAvailable()) {
+                            isSubmitting = true
+                            errorMessage = null
+                            scope.launch {
+                                submitOrder().fold(
+                                    onSuccess = { onOrderSaved() },
+                                    onFailure = { errorMessage = it.message ?: "No se pudo guardar el pedido. Intenta de nuevo." }
+                                )
+                                isSubmitting = false
+                            }
+                        }
                     },
-                    enabled = username.isNotBlank() && isConnected,
+                    enabled = username.isNotBlank() && orderNumber.isNotBlank() && totalPaid > 0 &&
+                        isConnected && !isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 52.dp),
@@ -107,7 +124,7 @@ internal fun OrderConfirmationScreen(
                     )
                     ) {
                             Text(
-                                text = "Continuar al pago",
+                                text = if (isSubmitting) "Guardando pedido…" else "Confirmar pedido",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )

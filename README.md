@@ -9,7 +9,55 @@ Los íconos de launcher personalizados ya están integrados en el repositorio (m
 - No regenerarlos manualmente salvo que sea estrictamente necesario.
 - Si se actualizan, hacerlo desde Android Studio (Image Asset) y validar todas las densidades antes de commitear.
 
-## Webpay Plus (solo integración)
+## Pago por transferencia y comprobante por WhatsApp
+
+Los pedidos nuevos se guardan antes de que el cliente vea los datos para pagar.
+Desde **Mis pedidos**, puede abrir WhatsApp, adjuntar el comprobante al mensaje con
+su número de pedido y enviarlo al negocio. En el panel, un administrador comprueba
+que llegó el mensaje y que aparece el abono del monto exacto en el banco. Registra
+el número de operación y confirma para pasar a **En preparación**. Cada referencia
+bancaria se puede usar en un solo pedido. Un pedido sin abono puede seguir **En
+revisión** o rechazarse por **No se recibió la transferencia**.
+
+Antes de publicar la nueva versión de Apps Script:
+
+1. En **Propiedades de la secuencia de comandos**, configura `TRANSFER_BANK`,
+   `TRANSFER_ACCOUNT_TYPE`, `TRANSFER_ACCOUNT_NUMBER`, `TRANSFER_HOLDER` y
+   `TRANSFER_HOLDER_RUT` con los datos que se mostrarán a tus clientes.
+   `TRANSFER_EMAIL` es opcional. Guarda estos valores en Apps Script. Agrega
+   `ORDERS_SPREADSHEET_ID` con el ID de la hoja de ese entorno, el texto entre
+   `/d/` y `/edit` en la URL de Google Sheets. Para pruebas, usa el ID de la
+   hoja de prueba.
+2. En **Hoja 1**, reserva la columna L con el encabezado `checkout_flow`.
+   En **PAYMENTS**, reserva la H con el encabezado `bank_reference`.
+   Conserva las columnas y filas existentes.
+3. Prueba con una hoja e implementación separadas y datos de prueba. Para dirigir
+   Android Studio al servicio de prueba, agrega `armaTestAppsScriptUrl` con su URL
+   `/exec` en tu `gradle.properties` local de usuario. Solo afecta a compilaciones
+   de depuración. Verifica
+   el mensaje de WhatsApp, el rechazo por falta de abono y que solo se inicia la
+   preparación con comprobante, monto correcto y referencia sin reutilizar.
+   Publica el backend y la nueva app de forma coordinada. Los cambios en GitHub
+   por sí solos no actualizan el Apps Script que usa la app instalada.
+
+El catálogo de precios y extras del servidor está en `apps-script/Code.gs`.
+Actualízalo junto con `ProductCatalog` e `IngredientCustomization` cuando cambien
+los productos o sus precios. El servidor comprueba que su total coincide con el
+que vio el cliente antes de registrar el pedido.
+
+Para instalar la app de prueba junto a la habitual, compila con las propiedades
+`-ParmaStandaloneTransferTest=true` y `-ParmaTestAppsScriptUrl=<URL /exec de prueba>`
+al ejecutar `gradlew assembleDebug`. El APK se genera en
+`app/build/standalone-transfer/outputs/apk/debug/`, con el nombre **Arma Tu Handroll
+Pruebas** en el teléfono y sin notificaciones de Firebase. Compila para el
+emulador con la misma URL de prueba y sin la primera propiedad para conservar
+su autorización en `ADMIN_DEVICES`. Para verificar ambos APK, actualiza primero
+la implementación de prueba con el `Code.gs` del mismo commit.
+
+## Webpay Plus (integración histórica)
+
+El inicio de nuevos pagos Webpay está desactivado. La configuración siguiente se
+conserva como referencia para la consulta de transacciones y los retornos históricos.
 
 El backend versionado usa `UrlFetchApp` para crear, consultar y confirmar transacciones contra la API REST de integración de Transbank. El retorno sigue el flujo `Transbank → Cloudflare Worker → Google Apps Script → Android`; las credenciales y el monto nunca proceden de la app.
 
@@ -45,7 +93,7 @@ recuperar el monto desde la fila `PAYMENTS` asociada o desde una respuesta Webpa
 autorizada y validada. Si ninguna evidencia histórica existe, no reconstruye un
 importe usando el monto actual del pedido.
 
-No se agregan columnas a `PAYMENTS`: conserva A:G y registra Webpay con método `webpay`, estado inicial `pending` y la columna G vacía. No se almacenan PAN, CVV ni otros datos de tarjeta. La devolución/reversa de un Webpay confirmado queda fuera de este sprint y deberá implementarse antes de permitir su rechazo operativo.
+Las transacciones históricas mantienen sus datos en A:G de `PAYMENTS`, con método `webpay`. La nueva columna H se utiliza para la referencia bancaria de las transferencias verificadas.
 
 ## Estructura relevante
 

@@ -13,5 +13,6 @@ internal data class AdminOrder(
     val paymentMethod: String,
     val paidAmount: Int,
     val rejectionReason: RejectionReason? = null,
-    val rejectionDetail: String = ""
+    val rejectionDetail: String = "",
+    val transferVerificationRequired: Boolean = false
 )

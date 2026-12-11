@@ -6,8 +6,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 
 internal class AppsScriptAdminDeviceAuthorizationRepository(
     private val endpointUrl: String
@@ -15,20 +13,17 @@ internal class AppsScriptAdminDeviceAuthorizationRepository(
     override suspend fun isAuthorized(installationId: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val separator = if (endpointUrl.contains("?")) "&" else "?"
-                val encodedId = URLEncoder.encode(
-                    installationId,
-                    StandardCharsets.UTF_8.name()
-                )
-                val connection = URL(
-                    "${endpointUrl}${separator}action=validateAdminDevice&installationId=$encodedId"
-                ).openConnection() as HttpURLConnection
+                val connection = URL(endpointUrl).openConnection() as HttpURLConnection
 
                 try {
-                    connection.requestMethod = "GET"
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
                     connection.setRequestProperty("Accept", "application/json")
+                    connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     connection.connectTimeout = TIMEOUT_MILLIS
                     connection.readTimeout = TIMEOUT_MILLIS
+                    val request = JSONObject().put("action", "validateAdminDevice").put("installationId", installationId)
+                    connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
 
                     check(connection.responseCode in 200..299) {
                         "Error validando dispositivo. HTTP ${connection.responseCode}"

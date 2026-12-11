@@ -1,6 +1,7 @@
 package com.armatuhandroll.ui.state
 
 import com.armatuhandroll.domain.model.IngredientCustomization
+import com.armatuhandroll.domain.model.CartItem
 import com.armatuhandroll.domain.model.Product
 
 internal data class AppUiState(
@@ -11,6 +12,6 @@ internal data class AppUiState(
     val pendingOrderTotal: Int = 0,
     val pendingOrderItemCount: Int = 0,
     val pendingOrderNumber: String = "",
-    val pendingOrderProducts: String = "",
+    val pendingOrderItems: List<CartItem> = emptyList(),
     val pendingOrderUsername: String = ""
 )

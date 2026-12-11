@@ -1,3 +1,9 @@
+function ordersSpreadsheet_() {
+  var spreadsheetId = String(PropertiesService.getScriptProperties().getProperty("ORDERS_SPREADSHEET_ID") || "").trim();
+  if (!spreadsheetId) throw new Error("Configura ORDERS_SPREADSHEET_ID con el ID de la hoja de pedidos");
+  return SpreadsheetApp.openById(spreadsheetId);
+}
+
 function doPost(e) {
   try {
     var data = JSON.parse(e.postData.contents);
@@ -7,7 +13,27 @@ function doPost(e) {
     }
 
     if (data.action === "createWebpayTransaction") {
-      return createWebpayTransaction_(data);
+      return createJsonResponse({ success: false, message: "Webpay está deshabilitado. Actualiza la app para pagar por transferencia." });
+    }
+
+    if (data.action === "createTransferOrder") {
+      if (!getTransferAccount_()) {
+        return createJsonResponse({ success: false, message: "La cuenta para transferencias aún no está configurada" });
+      }
+      return createOrder_(data.order || {});
+    }
+
+    if (data.action === "validateAdminDevice") {
+      return createJsonResponse({ success: true, authorized: isAdminDeviceAuthorized_(data.installationId) });
+    }
+
+    if (data.action === "listOrders" || data.action === "listPayments") {
+      if (!isAdminDeviceAuthorized_(data.installationId)) {
+        return createJsonResponse({ success: false, message: "Dispositivo no autorizado" });
+      }
+      if (data.action === "listOrders") return listOrders_();
+      reconcileWebpayOrdersForRead_([]);
+      return listPayments_();
     }
 
     if (data.action === "updateOrderStatus") {
@@ -24,11 +50,11 @@ function doPost(e) {
     if (data.action === "reportTransfer") {
       return reportTransfer_(data);
     }
-    if (data.action === "confirmTransfer") {
+    if (data.action === "verifyTransferAndPrepare") {
       return confirmTransfer_(data);
     }
 
-    return createOrder_(data);
+    return createJsonResponse({ success: false, message: "Actualiza la app para hacer un pedido por transferencia" });
 
   } catch (error) {
     return createJsonResponse({
@@ -38,28 +64,101 @@ function doPost(e) {
   }
 }
 
+// Debe coincidir con ProductCatalog e IngredientCustomization en Android.
+var TRANSFER_CATALOG_ = {
+  1: { name: "Handroll", price: 3500, chargesExtraBases: true },
+  2: { name: "SushiBurger", price: 5500, chargesExtraBases: false },
+  3: { name: "SushiPleto", price: 5000, chargesExtraBases: false },
+  4: { name: "Gohan", price: 6500, chargesExtraBases: false }
+};
+var TRANSFER_PROTEINS_ = ["Camarón", "Carne", "Kanikama", "Palmito", "Champiñón", "Pollo"];
+var TRANSFER_BASES_ = ["Palta", "Queso crema"];
+var TRANSFER_VEGETABLES_ = ["Cebollín", "Ciboulette", "Choclo"];
+
+function validSelections_(values, allowed) {
+  return Array.isArray(values) && values.every(function(value, index) {
+    return allowed.indexOf(value) !== -1 && values.indexOf(value) === index;
+  });
+}
+
+function priceTransferOrder_(items) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > 100) return null;
+  var amount = 0;
+  var quantity = 0;
+  var summary = [];
+  for (var index = 0; index < items.length; index++) {
+    var item = items[index];
+    if (!item || !Number.isInteger(item.productId) || !Number.isInteger(item.quantity) ||
+        item.quantity < 1 || item.quantity > 100) return null;
+    var product = TRANSFER_CATALOG_[item.productId];
+    if (!product || !validSelections_(item.proteins, TRANSFER_PROTEINS_) ||
+        !validSelections_(item.bases, TRANSFER_BASES_) ||
+        !validSelections_(item.vegetables, TRANSFER_VEGETABLES_)) return null;
+    var extra = Math.max(0, item.proteins.length - 1) * 1000 +
+      Math.max(0, item.vegetables.length - 1) * 500 +
+      (product.chargesExtraBases ? Math.max(0, item.bases.length - 1) * 1000 : 0);
+    amount += (product.price + extra) * item.quantity;
+    quantity += item.quantity;
+    var selections = [];
+    if (item.proteins.length) selections.push("Proteínas: " + item.proteins.join(", "));
+    if (product.chargesExtraBases) {
+      if (item.bases.length) selections.push("Bases: " + item.bases.join(", "));
+    } else {
+      selections.push(item.bases.length ? "Bases incluidas: " + item.bases.join(", ") : "Sin palta ni queso crema");
+    }
+    if (item.vegetables.length) selections.push("Vegetales: " + item.vegetables.join(", "));
+    summary.push(product.name + " x" + item.quantity + (selections.length ? " (" + selections.join("; ") + ")" : ""));
+  }
+  return { amount: amount, quantity: quantity, products: summary.join(" | ") };
+}
+
+function sheetLiteral_(text) {
+  // La comilla inicial indica a Sheets que la celda contiene texto.
+  return "'" + text;
+}
+
 function createOrder_(data) {
-  var orderNumber = String(data.pedido_numero || "").trim();
-  if (!orderNumber) return createJsonResponse({ success: false, message: "Debe indicar el número del pedido" });
+  var orderNumber = typeof data.pedido_numero === "string" ? data.pedido_numero.trim() : "";
+  if (!/^PED-[A-Z0-9-]{5,40}$/.test(orderNumber)) {
+    return createJsonResponse({ success: false, message: "El número del pedido no es válido" });
+  }
+  var username = typeof data.nombre_usuario === "string" ? data.nombre_usuario.trim() : "";
+  if (!username || username.length > 120) return createJsonResponse({ success: false, message: "El nombre del cliente no es válido" });
+  var token = typeof data.fcm_token === "string" ? data.fcm_token.trim() : "";
+  if (token && !/^[A-Za-z0-9:_-]{1,4096}$/.test(token)) {
+    return createJsonResponse({ success: false, message: "El identificador de notificaciones no es válido" });
+  }
+  var pricing = priceTransferOrder_(data.items);
+  if (!pricing) return createJsonResponse({ success: false, message: "Revisa los productos y las cantidades del pedido" });
+  if (data.expectedTotal !== pricing.amount) {
+    return createJsonResponse({ success: false, message: "El total cambió. Revisa los precios antes de confirmar." });
+  }
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Hoja 1");
+    var spreadsheet = ordersSpreadsheet_();
+    var sheet = spreadsheet.getSheetByName("Hoja 1");
     if (!sheet) return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos" });
     if (sheet.getLastRow() >= 2) {
-      var existing = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues();
+      var existing = sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues();
       for (var index = 0; index < existing.length; index++) {
         if (String(existing[index][0]).trim() === orderNumber) {
-          return createJsonResponse({ success: true, message: "Pedido ya registrado", orderNumber: orderNumber });
+          var row = existing[index];
+          if (row[11] !== "transfer_whatsapp" || Number(row[4]) !== pricing.amount ||
+              row[2] !== pricing.products || row[6] !== username || Number(row[3]) !== pricing.quantity) {
+            return createJsonResponse({ success: false, message: "El número corresponde a otro pedido" });
+          }
+          return transferOrderReceipt_(orderNumber, pricing);
         }
       }
     }
     sheet.appendRow([
-      orderNumber, data.fecha_hora || "", data.productos || "", data.cantidad_total || "",
-      data.total_pagado || "", data.tiempo_estimado || "", data.nombre_usuario || "",
-      "pending_review", data.fcm_token || ""
+      orderNumber, Utilities.formatDate(new Date(), spreadsheet.getSpreadsheetTimeZone(), "yyyy-MM-dd HH:mm:ss"),
+      pricing.products, pricing.quantity, pricing.amount, (pricing.quantity * 5) + " minutos", sheetLiteral_(username),
+      "pending_review", token, "", "", "transfer_whatsapp"
     ]);
-    return createJsonResponse({ success: true, message: "Pedido guardado correctamente", orderNumber: orderNumber });
+    SpreadsheetApp.flush();
+    return transferOrderReceipt_(orderNumber, pricing);
   } catch (error) {
     return createJsonResponse({ success: false, message: error.toString() });
   } finally {
@@ -67,95 +166,60 @@ function createOrder_(data) {
   }
 }
 
+function transferOrderReceipt_(orderNumber, pricing) {
+  return createJsonResponse({
+    success: true, transferCheckout: true, orderNumber: orderNumber,
+    amount: pricing.amount, products: pricing.products, quantity: pricing.quantity
+  });
+}
+
+function getTransferAccount_() {
+  var properties = PropertiesService.getScriptProperties();
+  var account = {
+    bank: String(properties.getProperty("TRANSFER_BANK") || "").trim(),
+    accountType: String(properties.getProperty("TRANSFER_ACCOUNT_TYPE") || "").trim(),
+    accountNumber: String(properties.getProperty("TRANSFER_ACCOUNT_NUMBER") || "").trim(),
+    holder: String(properties.getProperty("TRANSFER_HOLDER") || "").trim(),
+    holderRut: String(properties.getProperty("TRANSFER_HOLDER_RUT") || "").trim(),
+    email: String(properties.getProperty("TRANSFER_EMAIL") || "").trim()
+  };
+  var required = [account.bank, account.accountType, account.accountNumber, account.holder, account.holderRut];
+  return required.every(function(value) { return value && value.toUpperCase() !== "CONFIGURAR"; }) ? account : null;
+}
+
+function getTransferDetails_(orderNumber) {
+  var requestedOrder = String(orderNumber || "").trim();
+  var sheet = ordersSpreadsheet_().getSheetByName("Hoja 1");
+  var account = getTransferAccount_();
+  if (requestedOrder && sheet && account && sheet.getLastRow() >= 2) {
+    var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues();
+    for (var index = rows.length - 1; index >= 0; index--) {
+      var row = rows[index];
+      if (String(row[0]).trim() !== requestedOrder) continue;
+      var payment = getLatestPaymentsMap_()[requestedOrder];
+      if (row[11] === "transfer_whatsapp" && row[7] === "pending_review" &&
+          (!payment || payment.paymentStatus !== "confirmed")) {
+        return createJsonResponse({ success: true, account: account, amount: Number(row[4]) });
+      }
+      break;
+    }
+  }
+  return createJsonResponse({ success: false, message: "Los datos de transferencia no están disponibles para este pedido" });
+}
 
 function doGet(e) {
   try {
+    if (e.parameter.action === "transferDetails") {
+      return getTransferDetails_(e.parameter.orderNumber);
+    }
     if (e.parameter.action === "openWebpay") {
       return openWebpayForm_(e.parameter.token);
     }
     if (e.parameter.action === "webpayStatus") {
       return getWebpayStatus_(e.parameter.orderNumber);
     }
-    if (e.parameter.action === "validateAdminDevice") {
-      var installationId = e.parameter.installationId;
-
-      return createJsonResponse({
-        success: true,
-        authorized: isAdminDeviceAuthorized_(installationId)
-      });
-    }
-
-    if (e.parameter.action === "listOrders") {
-      var ordersSheet = SpreadsheetApp
-        .getActiveSpreadsheet()
-        .getSheetByName("Hoja 1");
-
-      if (!ordersSheet) {
-        return createJsonResponse({
-          success: false,
-          message: "No se encontró la hoja de pedidos"
-        });
-      }
-
-      var ordersLastRow = ordersSheet.getLastRow();
-      var orders = [];
-
-      if (ordersLastRow >= 2) {
-        var firstOrderRow = Math.max(2, ordersLastRow - 49);
-        var orderRows = ordersSheet
-          .getRange(firstOrderRow, 1, ordersLastRow - firstOrderRow + 1, 11)
-          .getValues();
-        var timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
-        var listedOrderNumbers = [];
-        for (var listedIndex = 0; listedIndex < orderRows.length; listedIndex++) {
-          var listedOrderNumber = String(orderRows[listedIndex][0] || "").trim();
-          if (listedOrderNumber) listedOrderNumbers.push(listedOrderNumber);
-        }
-        var webpayStates = reconcileWebpayOrdersForRead_(listedOrderNumbers);
-        var latestPayments = getLatestPaymentsMap_();
-
-        for (var orderIndex = orderRows.length - 1; orderIndex >= 0; orderIndex--) {
-          var orderRow = orderRows[orderIndex];
-          var orderNumber = String(orderRow[0] || "").trim();
-          if (orderNumber === "") {
-            continue;
-          }
-          var dateTime = orderRow[1] instanceof Date
-            ? Utilities.formatDate(orderRow[1], timeZone, "yyyy-MM-dd HH:mm:ss")
-            : String(orderRow[1]);
-
-
-          var payment = latestPayments[orderNumber];
-          var effectivePaymentStatus = webpayStates[orderNumber] === "confirmed"
-            ? "confirmed" : (payment ? payment.paymentStatus : (webpayStates[orderNumber] || "pending"));
-
-          orders.push({
-            orderNumber: orderNumber,
-            dateTime: dateTime,
-            products: String(orderRow[2]),
-            totalQuantity: Number(orderRow[3]) || 0,
-            totalPaid: Number(orderRow[4]) || 0,
-            estimatedTime: String(orderRow[5]),
-            customerName: String(orderRow[6]),
-            status: String(orderRow[7]).trim() || "pending_review",
-            paymentStatus: effectivePaymentStatus,
-            paymentMethod: payment ? payment.paymentMethod : "",
-            paidAmount: payment ? payment.amount : 0,
-            rejectionReason: String(orderRow[9] || "").trim(),
-            rejectionDetail: String(orderRow[10] || "").trim()
-          });
-        }
-      }
-
-      return createJsonResponse({
-        success: true,
-        orders: orders
-      });
-    }
-
-    if (e.parameter.action === "listPayments") {
-      reconcileWebpayOrdersForRead_([]);
-      return listPayments_();
+    if (["validateAdminDevice", "listOrders", "listPayments"].indexOf(e.parameter.action) !== -1) {
+      return createJsonResponse({ success: false, message: "Actualiza la app para acceder al panel de administración" });
     }
 
     var orderNumber = e.parameter.orderNumber;
@@ -167,8 +231,7 @@ function doGet(e) {
       });
     }
 
-    var sheet = SpreadsheetApp
-      .getActiveSpreadsheet()
+    var sheet = ordersSpreadsheet_()
       .getSheetByName("Hoja 1");
 
     if (!sheet) {
@@ -188,7 +251,7 @@ function doGet(e) {
     }
 
     var rows = sheet
-      .getRange(2, 1, lastRow - 1, 11)
+      .getRange(2, 1, lastRow - 1, 12)
       .getValues();
 
     for (var index = rows.length - 1; index >= 0; index--) {
@@ -210,7 +273,7 @@ function doGet(e) {
         var payment = getLatestPaymentsMap_()[storedOrderNumber];
         response.paymentStatus = webpayStatus === "confirmed"
           ? "confirmed" : (payment ? payment.paymentStatus : (webpayStatus || "pending"));
-        response.paymentMethod = payment ? payment.paymentMethod : "";
+        response.paymentMethod = payment ? payment.paymentMethod : (rows[index][11] === "transfer_whatsapp" ? "transfer" : "");
         if (storedStatus === "rejected") {
           response.rejectionReason = String(rows[index][9] || "").trim();
           response.rejectionDetail = String(rows[index][10] || "").trim();
@@ -233,9 +296,76 @@ function doGet(e) {
 }
 
 
+function listOrders_() {
+  var ordersSheet = ordersSpreadsheet_()
+    .getSheetByName("Hoja 1");
+
+  if (!ordersSheet) {
+    return createJsonResponse({
+      success: false,
+      message: "No se encontró la hoja de pedidos"
+    });
+  }
+
+  var ordersLastRow = ordersSheet.getLastRow();
+  var orders = [];
+
+  if (ordersLastRow >= 2) {
+    var firstOrderRow = Math.max(2, ordersLastRow - 49);
+    var orderRows = ordersSheet
+      .getRange(firstOrderRow, 1, ordersLastRow - firstOrderRow + 1, 12)
+      .getValues();
+    var timeZone = ordersSpreadsheet_().getSpreadsheetTimeZone();
+    var listedOrderNumbers = [];
+    for (var listedIndex = 0; listedIndex < orderRows.length; listedIndex++) {
+      var listedOrderNumber = String(orderRows[listedIndex][0] || "").trim();
+      if (listedOrderNumber) listedOrderNumbers.push(listedOrderNumber);
+    }
+    var webpayStates = reconcileWebpayOrdersForRead_(listedOrderNumbers);
+    var latestPayments = getLatestPaymentsMap_();
+
+    for (var orderIndex = orderRows.length - 1; orderIndex >= 0; orderIndex--) {
+      var orderRow = orderRows[orderIndex];
+      var orderNumber = String(orderRow[0] || "").trim();
+      if (orderNumber === "") {
+        continue;
+      }
+      var dateTime = orderRow[1] instanceof Date
+        ? Utilities.formatDate(orderRow[1], timeZone, "yyyy-MM-dd HH:mm:ss")
+        : String(orderRow[1]);
+
+
+      var payment = latestPayments[orderNumber];
+      var effectivePaymentStatus = webpayStates[orderNumber] === "confirmed"
+        ? "confirmed" : (payment ? payment.paymentStatus : (webpayStates[orderNumber] || "pending"));
+
+      orders.push({
+        orderNumber: orderNumber,
+        dateTime: dateTime,
+        products: String(orderRow[2]),
+        totalQuantity: Number(orderRow[3]) || 0,
+        totalPaid: Number(orderRow[4]) || 0,
+        estimatedTime: String(orderRow[5]),
+        customerName: String(orderRow[6]),
+        status: String(orderRow[7]).trim() || "pending_review",
+        paymentStatus: effectivePaymentStatus,
+        paymentMethod: payment ? payment.paymentMethod : (orderRow[11] === "transfer_whatsapp" ? "transfer" : ""),
+        transferVerificationRequired: orderRow[11] === "transfer_whatsapp",
+        paidAmount: payment ? payment.amount : 0,
+        rejectionReason: String(orderRow[9] || "").trim(),
+        rejectionDetail: String(orderRow[10] || "").trim()
+      });
+    }
+  }
+
+  return createJsonResponse({
+    success: true,
+    orders: orders
+  });
+}
+
 function isAdminDeviceAuthorized_(installationId) {
-  var adminDevicesSheet = SpreadsheetApp
-    .getActiveSpreadsheet()
+  var adminDevicesSheet = ordersSpreadsheet_()
     .getSheetByName("ADMIN_DEVICES");
 
   if (!installationId || !adminDevicesSheet || adminDevicesSheet.getLastRow() < 2) {
@@ -303,8 +433,7 @@ function updateOrderStatus_(data) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var ordersSheet = SpreadsheetApp
-      .getActiveSpreadsheet()
+    var ordersSheet = ordersSpreadsheet_()
       .getSheetByName("Hoja 1");
 
     if (!ordersSheet) {
@@ -325,12 +454,16 @@ function updateOrderStatus_(data) {
         var sheetRow = index + 2;
         var currentStatus = String(ordersSheet.getRange(sheetRow, 8).getValue()).trim() ||
           "pending_review";
+        if (ordersSheet.getRange(sheetRow, 12).getValue() === "transfer_whatsapp" &&
+            (newStatus === "accepted" || newStatus === "preparing")) {
+          return createJsonResponse({ success: false, message: "Verifica el comprobante y el abono para iniciar la preparación" });
+        }
         if (!isAllowedTransition_(currentStatus, newStatus)) {
           return createJsonResponse({ success: false, message: "El pedido cambió de estado" });
         }
 
         if (newStatus === "accepted") {
-          var acceptedPaymentsSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("PAYMENTS");
+          var acceptedPaymentsSheet = ordersSpreadsheet_().getSheetByName("PAYMENTS");
           var acceptedWebpayStatus = reconcileWebpayOrderLocked_(orderNumber, false);
           if ((!acceptedPaymentsSheet || !hasConfirmedPayment_(acceptedPaymentsSheet, orderNumber)) &&
               acceptedWebpayStatus !== "confirmed") {
@@ -342,7 +475,7 @@ function updateOrderStatus_(data) {
         }
 
         if (newStatus === "delivered") {
-          var paymentsSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("PAYMENTS");
+          var paymentsSheet = ordersSpreadsheet_().getSheetByName("PAYMENTS");
           var deliveredWebpayStatus = reconcileWebpayOrderLocked_(orderNumber, false);
           if ((!paymentsSheet || !hasConfirmedPayment_(paymentsSheet, orderNumber)) &&
               deliveredWebpayStatus !== "confirmed") {
@@ -382,7 +515,7 @@ function rejectOrder_(data) {
   var detail = String(data.detail || "").trim();
   var allowedReasons = [
     "out_of_stock", "store_closed", "high_demand",
-    "technical_issue", "invalid_order", "other"
+    "technical_issue", "invalid_order", "transfer_not_received", "other"
   ];
   if (!orderNumber) {
     return createJsonResponse({ success: false, message: "Debe indicar el número del pedido" });
@@ -401,7 +534,7 @@ function rejectOrder_(data) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var spreadsheet = ordersSpreadsheet_();
     var ordersSheet = spreadsheet.getSheetByName("Hoja 1");
     if (!ordersSheet) {
       return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos" });
@@ -434,7 +567,7 @@ function rejectOrder_(data) {
       // Solo H, J y K. La columna I (fcm_token) y PAYMENTS permanecen intactos.
       ordersSheet.getRange(sheetRow, 8).setValue("rejected");
       ordersSheet.getRange(sheetRow, 10).setValue(reason);
-      ordersSheet.getRange(sheetRow, 11).setValue(detail);
+      ordersSheet.getRange(sheetRow, 11).setValue(detail ? sheetLiteral_(detail) : "");
       return createJsonResponse({
         success: true,
         orderNumber: orderNumber,
@@ -467,13 +600,13 @@ function registerPayment_(data) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var spreadsheet = ordersSpreadsheet_();
     var ordersSheet = spreadsheet.getSheetByName("Hoja 1");
     if (!ordersSheet) {
       return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos" });
     }
     var lastRow = ordersSheet.getLastRow();
-    var orderRows = lastRow >= 2 ? ordersSheet.getRange(2, 1, lastRow - 1, 8).getValues() : [];
+    var orderRows = lastRow >= 2 ? ordersSheet.getRange(2, 1, lastRow - 1, 12).getValues() : [];
     var foundOrder = null;
     for (var index = orderRows.length - 1; index >= 0; index--) {
       if (String(orderRows[index][0]).trim() === orderNumber) {
@@ -485,6 +618,9 @@ function registerPayment_(data) {
       return createJsonResponse({ success: false, message: "No se encontró el pedido solicitado" });
     }
     var paymentOrderStatus = String(foundOrder[7]).trim();
+    if (foundOrder[11] === "transfer_whatsapp") {
+      return createJsonResponse({ success: false, message: "Verifica el comprobante y el abono para confirmar la transferencia" });
+    }
     if (paymentOrderStatus === "cancelled" || paymentOrderStatus === "rejected") {
       return createJsonResponse({ success: false, message: "No es posible registrar pago para este pedido" });
     }
@@ -531,16 +667,19 @@ function reportTransfer_(data) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var spreadsheet = ordersSpreadsheet_();
     var ordersSheet = spreadsheet.getSheetByName("Hoja 1");
     if (!ordersSheet) return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos" });
     var lastRow = ordersSheet.getLastRow();
-    var rows = lastRow >= 2 ? ordersSheet.getRange(2, 1, lastRow - 1, 8).getValues() : [];
+    var rows = lastRow >= 2 ? ordersSheet.getRange(2, 1, lastRow - 1, 12).getValues() : [];
     var order = null;
     for (var index = rows.length - 1; index >= 0; index--) {
       if (String(rows[index][0]).trim() === orderNumber) { order = rows[index]; break; }
     }
     if (!order) return createJsonResponse({ success: false, message: "No se encontró el pedido solicitado" });
+    if (order[11] === "transfer_whatsapp") {
+      return createJsonResponse({ success: false, message: "Envía el comprobante del pedido por WhatsApp" });
+    }
     if (["rejected", "cancelled"].indexOf(String(order[7]).trim()) !== -1) {
       return createJsonResponse({ success: false, message: "No es posible informar pago para este pedido" });
     }
@@ -579,33 +718,77 @@ function confirmTransfer_(data) {
   }
   var orderNumber = String(data.orderNumber || "").trim();
   if (!orderNumber) return createJsonResponse({ success: false, message: "Debe indicar el número del pedido" });
+  var reference = String(data.bankReference || "").trim().replace(/\s+/g, "").toUpperCase();
+  var receivedAmount = Number(data.receivedAmount);
+  if (data.proofReceived !== true || !/^[A-Z0-9][A-Z0-9._\/-]{0,79}$/.test(reference) ||
+      !Number.isSafeInteger(receivedAmount) || receivedAmount <= 0) {
+    return createJsonResponse({ success: false, message: "Registra el comprobante, la referencia y el monto del abono" });
+  }
+  // El prefijo conserva ceros a la izquierda y fuerza el almacenamiento como texto.
+  var referenceKey = "REF-" + reference;
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = spreadsheet.getSheetByName("PAYMENTS");
-    if (!sheet) return createJsonResponse({ success: false, message: "No se encontró la hoja de pagos" });
-    var transferWebpayStatus = reconcileWebpayOrderLocked_(orderNumber, true);
-    if (transferWebpayStatus === "confirmed") {
-      return createJsonResponse({ success: false, message: "El pedido ya tiene un pago confirmado" });
+    var spreadsheet = ordersSpreadsheet_();
+    var payments = spreadsheet.getSheetByName("PAYMENTS");
+    var orders = spreadsheet.getSheetByName("Hoja 1");
+    if (!payments || !orders) return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos o pagos" });
+    var orderCount = orders.getLastRow() - 1;
+    var orderRows = orderCount > 0 ? orders.getRange(2, 1, orderCount, 12).getValues() : [];
+    var orderIndex = orderRows.findIndex(function(row) { return String(row[0]).trim() === orderNumber; });
+    if (orderIndex === -1) return createJsonResponse({ success: false, message: "No se encontró el pedido solicitado" });
+    var order = orderRows[orderIndex];
+    var status = String(order[7] || "pending_review").trim();
+    if (status !== "pending_review" && status !== "preparing") {
+      return createJsonResponse({ success: false, message: "El pedido cambió de estado" });
     }
-    if (transferWebpayStatus === "pending") {
-      return createJsonResponse({ success: false, message: "El estado del pago Webpay aún no puede confirmarse" });
+    if (Number(order[4]) !== receivedAmount) {
+      return createJsonResponse({ success: false, message: "El monto abonado debe coincidir con el total del pedido" });
     }
-    var rows = sheet.getLastRow() >= 2 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues() : [];
-    for (var index = rows.length - 1; index >= 0; index--) {
-      if (String(rows[index][1]).trim() === orderNumber &&
-          String(rows[index][3]).trim() === "transfer" &&
-          String(rows[index][5]).trim() === "reported") {
-        sheet.getRange(index + 2, 6).setValue("confirmed");
-        return createJsonResponse({ success: true, payment: {
-          paymentId: String(rows[index][0]), orderNumber: orderNumber,
-          dateTime: String(rows[index][2]), paymentMethod: "transfer",
-          amount: Number(rows[index][4]) || 0, paymentStatus: "confirmed"
-        }});
+    if (order[11] !== "transfer_whatsapp") {
+      var webpayStatus = reconcileWebpayOrderLocked_(orderNumber, true);
+      if (webpayStatus === "pending" || webpayStatus === "confirmed") {
+        return createJsonResponse({ success: false, message: "El pedido tiene un pago Webpay activo o confirmado" });
       }
     }
-    return createJsonResponse({ success: false, message: "No existe una transferencia informada para este pedido" });
+    var paymentCount = payments.getLastRow() - 1;
+    var rows = paymentCount > 0 ? payments.getRange(2, 1, paymentCount, 8).getValues() : [];
+    var verifiedPayment = null;
+    for (var index = 0; index < rows.length; index++) {
+      var payment = rows[index];
+      if (String(payment[5]).trim() !== "confirmed") continue;
+      var sameOrder = String(payment[1]).trim() === orderNumber;
+      var sameReference = payment[7] === referenceKey && String(payment[3]).trim() === "transfer";
+      if (!sameOrder && sameReference) {
+        return createJsonResponse({ success: false, message: "La referencia bancaria ya se utilizó en otro pedido" });
+      }
+      if (sameOrder && (!sameReference || Number(payment[4]) !== receivedAmount)) {
+        return createJsonResponse({ success: false, message: "El pedido ya tiene un pago confirmado con otros datos" });
+      }
+      if (sameOrder && sameReference) verifiedPayment = payment;
+    }
+    if (!verifiedPayment) {
+      if (status !== "pending_review") return createJsonResponse({ success: false, message: "El pedido cambió de estado" });
+      verifiedPayment = [
+        "PAY-" + Utilities.getUuid(), orderNumber,
+        Utilities.formatDate(new Date(), spreadsheet.getSpreadsheetTimeZone(), "yyyy-MM-dd HH:mm:ss"),
+        "transfer", receivedAmount, "confirmed", data.installationId, referenceKey
+      ];
+      payments.appendRow(verifiedPayment);
+      SpreadsheetApp.flush();
+    }
+    // Si falla la escritura del estado, el mismo abono permite reintentar sin crear otro pago.
+    if (status !== "preparing") {
+      orders.getRange(orderIndex + 2, 8).setValue("preparing");
+      SpreadsheetApp.flush();
+    }
+    return createJsonResponse({
+      success: true, status: "preparing", payment: {
+        paymentId: String(verifiedPayment[0]), orderNumber: orderNumber,
+        dateTime: String(verifiedPayment[2]), paymentMethod: "transfer",
+        amount: receivedAmount, paymentStatus: "confirmed"
+      }
+    });
   } catch (error) {
     return createJsonResponse({ success: false, message: error.toString() });
   } finally {
@@ -625,7 +808,7 @@ function hasConfirmedPayment_(paymentsSheet, orderNumber) {
 }
 
 function getLatestPaymentsMap_() {
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("PAYMENTS");
+  var sheet = ordersSpreadsheet_().getSheetByName("PAYMENTS");
   var result = createSafeMap_();
   if (!sheet || sheet.getLastRow() < 2) return result;
   var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues();
@@ -665,7 +848,7 @@ function paymentTimestampValue_(value) {
 }
 
 function listPayments_() {
-  var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  var spreadsheet = ordersSpreadsheet_();
   var sheet = spreadsheet.getSheetByName("PAYMENTS");
   if (!sheet) {
     return createJsonResponse({ success: false, message: "No se encontró la hoja de pagos" });
@@ -721,7 +904,7 @@ function createWebpayTransaction_(data) {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
-    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var spreadsheet = ordersSpreadsheet_();
     var ordersSheet = spreadsheet.getSheetByName("Hoja 1");
     var paymentsSheet = spreadsheet.getSheetByName("PAYMENTS");
     var transactionsSheet = spreadsheet.getSheetByName(WEBPAY_SHEET_);
@@ -1116,7 +1299,7 @@ function getWebpayStatus_(orderNumber) {
 }
 
 function buildWebpayReconciliationContext_() {
-  var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  var spreadsheet = ordersSpreadsheet_();
   var transactionsSheet = spreadsheet.getSheetByName(WEBPAY_SHEET_);
   var paymentsSheet = spreadsheet.getSheetByName("PAYMENTS");
   var paymentRows = paymentsSheet && paymentsSheet.getLastRow() >= 2
@@ -1161,7 +1344,7 @@ function buildWebpayReconciliationContext_() {
 
 function findWebpayByToken_(token) {
   if (!token) return null;
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WEBPAY_SHEET_);
+  var sheet = ordersSpreadsheet_().getSheetByName(WEBPAY_SHEET_);
   if (!sheet || sheet.getLastRow() < 2) return null;
   var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 11).getValues();
   for (var index = rows.length - 1; index >= 0; index--) {
@@ -1180,7 +1363,7 @@ function findLatestWebpayByOrder_(orderNumber) {
 }
 
 function findWebpayByOrder_(orderNumber) {
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WEBPAY_SHEET_);
+  var sheet = ordersSpreadsheet_().getSheetByName(WEBPAY_SHEET_);
   if (!sheet || sheet.getLastRow() < 2) return [];
   var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 11).getValues();
   var result = [];
@@ -1197,7 +1380,7 @@ function webpayTransactionIsNewer_(candidate, current) {
 }
 
 function webpayRow_(sheet, rowNumber, row) {
-  var payments = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("PAYMENTS");
+  var payments = ordersSpreadsheet_().getSheetByName("PAYMENTS");
   var amount = 0;
   var paymentFound = false;
   if (payments && payments.getLastRow() >= 2) {
@@ -1221,7 +1404,7 @@ function updateWebpayResult_(transaction, status) {
 }
 
 function synchronizeWebpayTransaction_(transaction, requestedStatus, context) {
-  var spreadsheet = context ? context.spreadsheet : SpreadsheetApp.getActiveSpreadsheet();
+  var spreadsheet = context ? context.spreadsheet : ordersSpreadsheet_();
   var payments = context ? context.paymentsSheet : spreadsheet.getSheetByName("PAYMENTS");
   var paymentRow = null;
   var paymentValues = null;

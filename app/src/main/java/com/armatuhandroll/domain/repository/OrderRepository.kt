@@ -1,10 +1,10 @@
 package com.armatuhandroll.domain.repository
 
+import com.armatuhandroll.domain.model.BankTransferDetails
 import com.armatuhandroll.domain.model.OrderRequest
-import com.armatuhandroll.domain.model.WebpayTransaction
+import com.armatuhandroll.domain.model.TransferOrderReceipt
 
 internal interface OrderRepository {
-    suspend fun sendOrder(order: OrderRequest): Result<Unit>
-    suspend fun reportTransfer(orderNumber: String): Result<Unit>
-    suspend fun createWebpayTransaction(orderNumber: String): Result<WebpayTransaction>
+    suspend fun sendOrder(order: OrderRequest): Result<TransferOrderReceipt>
+    suspend fun getTransferDetails(orderNumber: String): Result<BankTransferDetails>
 }

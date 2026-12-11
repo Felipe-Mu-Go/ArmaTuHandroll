@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,12 +34,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.armatuhandroll.core.util.formatPrice
 import com.armatuhandroll.domain.model.AdminOrder
 import com.armatuhandroll.domain.model.OrderStatus
-import com.armatuhandroll.domain.model.PaymentMethod
 import com.armatuhandroll.domain.model.RejectionReason
 import com.armatuhandroll.domain.repository.AdminOrdersRepository
 import com.armatuhandroll.ui.AppBackground
@@ -63,10 +65,11 @@ internal fun AdminOrderDetailScreen(
     var selectedRejectionReason by remember { mutableStateOf(RejectionReason.OUT_OF_STOCK) }
     var rejectionDetail by remember { mutableStateOf("") }
     var showDeliveryConfirmation by remember { mutableStateOf(false) }
-    var showPaymentSelector by remember { mutableStateOf(false) }
-    var showPaymentConfirmation by remember { mutableStateOf(false) }
     var showTransferConfirmation by remember { mutableStateOf(false) }
-    var selectedPaymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
+    var proofReceived by remember(order.orderNumber) { mutableStateOf(false) }
+    var bankReference by remember(order.orderNumber) { mutableStateOf("") }
+    var receivedAmount by remember(order.orderNumber) { mutableStateOf("") }
+    val amount = receivedAmount.toIntOrNull()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -96,37 +99,16 @@ internal fun AdminOrderDetailScreen(
         }
     }
 
-    fun registerPayment() {
-        if (isUpdating) return
-        isUpdating = true
-        scope.launch {
-            ordersRepository.registerPayment(displayedOrder.orderNumber, selectedPaymentMethod).fold(
-                onSuccess = { payment ->
-                    val updated = displayedOrder.copy(
-                        paymentStatus = payment.paymentStatus,
-                        paymentMethod = payment.paymentMethod.storageValue,
-                        paidAmount = payment.amount
-                    )
-                    displayedOrder = updated
-                    onOrderUpdated(updated)
-                    isUpdating = false
-                    snackbarHostState.showSnackbar("Pago registrado correctamente")
-                },
-                onFailure = { error ->
-                    isUpdating = false
-                    snackbarHostState.showSnackbar(error.message ?: "No fue posible registrar el pago")
-                }
-            )
-        }
-    }
-
     fun confirmTransfer() {
-        if (isUpdating) return
+        if (isUpdating || !proofReceived || amount == null || amount != displayedOrder.totalPaid) return
         isUpdating = true
         scope.launch {
-            ordersRepository.confirmTransfer(displayedOrder.orderNumber).fold(
+            ordersRepository.confirmTransfer(
+                displayedOrder.orderNumber, proofReceived, amount, bankReference
+            ).fold(
                 onSuccess = { payment ->
                     val updated = displayedOrder.copy(
+                        status = OrderStatus.PREPARING,
                         paymentStatus = payment.paymentStatus,
                         paymentMethod = payment.paymentMethod.storageValue,
                         paidAmount = payment.amount
@@ -134,7 +116,7 @@ internal fun AdminOrderDetailScreen(
                     displayedOrder = updated
                     onOrderUpdated(updated)
                     isUpdating = false
-                    snackbarHostState.showSnackbar("Transferencia confirmada")
+                    snackbarHostState.showSnackbar("Transferencia confirmada. Preparación iniciada.")
                 },
                 onFailure = {
                     isUpdating = false
@@ -217,43 +199,41 @@ internal fun AdminOrderDetailScreen(
         )
     }
 
-    if (showPaymentSelector) {
-        AlertDialog(
-            onDismissRequest = { if (!isUpdating) showPaymentSelector = false },
-            title = { Text("Registrar pago") },
-            text = {
-                Column {
-                    Text("Total: ${formatPrice(displayedOrder.totalPaid)}")
-                    listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { method ->
-                        Row {
-                            RadioButton(selected = selectedPaymentMethod == method, onClick = { selectedPaymentMethod = method })
-                            Text(method.displayName, modifier = Modifier.padding(top = 12.dp))
-                        }
-                    }
-                }
-            },
-            dismissButton = { TextButton(onClick = { showPaymentSelector = false }) { Text("Volver") } },
-            confirmButton = { TextButton(onClick = { showPaymentSelector = false; showPaymentConfirmation = true }) { Text("Confirmar pago") } }
-        )
-    }
-
-    if (showPaymentConfirmation) {
-        AlertDialog(
-            onDismissRequest = { if (!isUpdating) showPaymentConfirmation = false },
-            title = { Text("Confirmar pago") },
-            text = { Text("Pedido: ${displayedOrder.orderNumber}\nMétodo: ${selectedPaymentMethod.displayName}\nMonto: ${formatPrice(displayedOrder.totalPaid)}") },
-            dismissButton = { TextButton(onClick = { showPaymentConfirmation = false }, enabled = !isUpdating) { Text("Volver") } },
-            confirmButton = { TextButton(onClick = { showPaymentConfirmation = false; registerPayment() }, enabled = !isUpdating) { Text("Confirmar pago") } }
-        )
-    }
-
     if (showTransferConfirmation) {
         AlertDialog(
             onDismissRequest = { if (!isUpdating) showTransferConfirmation = false },
-            title = { Text("Confirmar transferencia") },
-            text = { Text("¿Verificaste que la transferencia fue recibida correctamente?\n\nPedido: ${displayedOrder.orderNumber}\nMonto: ${formatPrice(displayedOrder.totalPaid)}") },
+            title = { Text("Verificar transferencia") },
+            text = {
+                Column {
+                    Text("Pedido ${displayedOrder.orderNumber} · ${formatPrice(displayedOrder.totalPaid)}")
+                    Row {
+                        Checkbox(checked = proofReceived, onCheckedChange = { proofReceived = it })
+                        Text("Recibí el comprobante por WhatsApp", modifier = Modifier.padding(top = 12.dp))
+                    }
+                    OutlinedTextField(
+                        value = receivedAmount,
+                        onValueChange = { receivedAmount = it.filter { character -> character in '0'..'9' }.take(10) },
+                        label = { Text("Monto abonado") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = receivedAmount.isNotEmpty() && amount != displayedOrder.totalPaid,
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = bankReference,
+                        onValueChange = { bankReference = it.take(80) },
+                        label = { Text("N.º de operación en el banco") },
+                        singleLine = true
+                    )
+                }
+            },
             dismissButton = { TextButton(onClick = { showTransferConfirmation = false }) { Text("Volver") } },
-            confirmButton = { TextButton(onClick = { showTransferConfirmation = false; confirmTransfer() }) { Text("Confirmar pago") } }
+            confirmButton = {
+                TextButton(
+                    enabled = !isUpdating && proofReceived && amount == displayedOrder.totalPaid &&
+                        bankReference.isNotBlank(),
+                    onClick = { showTransferConfirmation = false; confirmTransfer() }
+                ) { Text("Confirmar e iniciar preparación") }
+            }
         )
     }
 
@@ -338,15 +318,20 @@ internal fun AdminOrderDetailScreen(
                             DetailField("Pago", if (displayedOrder.paymentStatus == "confirmed") "Pago confirmado" else "Pago pendiente")
                             if (displayedOrder.paymentStatus == "confirmed") DetailField("Monto", formatPrice(displayedOrder.paidAmount))
                         } else if (displayedOrder.paymentStatus == "confirmed") {
-                            DetailField("Método", PaymentMethod.fromStorageValue(displayedOrder.paymentMethod).displayName)
+                            val paymentLabel = when (displayedOrder.paymentMethod) {
+                                "cash" -> "Efectivo"
+                                "transfer" -> "Transferencia"
+                                else -> "Sin método registrado"
+                            }
+                            DetailField("Método", paymentLabel)
                             DetailField("Monto", formatPrice(displayedOrder.paidAmount))
-                        } else if (displayedOrder.paymentStatus == "reported" && displayedOrder.paymentMethod == "transfer") {
+                        }
+                        if (displayedOrder.status == OrderStatus.PENDING_REVIEW &&
+                            displayedOrder.paymentMethod == "transfer" &&
+                            (displayedOrder.paymentStatus != "confirmed" || displayedOrder.transferVerificationRequired)
+                        ) {
                             Button(onClick = { showTransferConfirmation = true }, enabled = !isUpdating, modifier = Modifier.fillMaxWidth()) {
                                 Text("Confirmar transferencia")
-                            }
-                        } else if (displayedOrder.status !in setOf(OrderStatus.CANCELLED, OrderStatus.REJECTED)) {
-                            Button(onClick = { showPaymentSelector = true }, enabled = !isUpdating, modifier = Modifier.fillMaxWidth()) {
-                                Text("Registrar pago")
                             }
                         }
                     }
@@ -355,7 +340,7 @@ internal fun AdminOrderDetailScreen(
                     item { Text(if (isRejecting) "Rechazando pedido..." else "Procesando solicitud...", color = CreamText, fontWeight = FontWeight.Bold) }
                 }
                 if (displayedOrder.status == OrderStatus.PENDING_REVIEW) {
-                    item {
+                    if (!displayedOrder.transferVerificationRequired && displayedOrder.paymentStatus == "confirmed") item {
                         Button(
                             onClick = { updateStatus(OrderStatus.ACCEPTED) },
                             enabled = !isUpdating && displayedOrder.paymentStatus == "confirmed",
@@ -365,7 +350,7 @@ internal fun AdminOrderDetailScreen(
                     item {
                         OutlinedButton(
                             onClick = { showRejectionSelector = true },
-                            enabled = !isUpdating,
+                            enabled = !isUpdating && displayedOrder.paymentStatus != "confirmed",
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Rechazar pedido") }
                     }

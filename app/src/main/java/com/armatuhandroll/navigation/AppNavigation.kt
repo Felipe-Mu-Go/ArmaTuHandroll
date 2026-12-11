@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
@@ -14,6 +15,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.armatuhandroll.BuildConfig
 import com.armatuhandroll.SplashScreen
 import com.armatuhandroll.core.connectivity.ConnectivityObserver
 import com.armatuhandroll.core.connectivity.ConnectivityStatus
@@ -36,13 +38,11 @@ import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderRequest
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.model.ProductCustomizationConfig
-import com.armatuhandroll.domain.order.formatProductsForSheet
 import com.armatuhandroll.domain.order.generateOrderNumber
 import com.armatuhandroll.domain.repository.OrderRepository
 import com.armatuhandroll.domain.repository.OrderStatusRepository
 import com.armatuhandroll.domain.repository.ProductRepository
 import com.armatuhandroll.ui.screens.cart.CartScreen
-import com.armatuhandroll.ui.screens.checkout.CheckoutScreen
 import com.armatuhandroll.ui.screens.admin.AdminLoginScreen
 import com.armatuhandroll.ui.screens.admin.AdminDashboardScreen
 import com.armatuhandroll.ui.screens.admin.AdminOrdersScreen
@@ -56,7 +56,6 @@ import com.armatuhandroll.ui.screens.home.HomeScreen
 import com.armatuhandroll.ui.screens.order.OrderConfirmationScreen
 import com.armatuhandroll.ui.screens.order.OrderDetailScreen
 import com.armatuhandroll.ui.screens.order.OrderHistoryScreen
-import com.armatuhandroll.ui.screens.order.OrderSentScreen
 import com.armatuhandroll.ui.util.customizationBackgroundRes
 import com.armatuhandroll.ui.viewmodel.AppViewModel
 import kotlinx.coroutines.delay
@@ -97,7 +96,7 @@ internal fun AppNavigation(
         AppsScriptAdminDeviceAuthorizationRepository(APPS_SCRIPT_ENDPOINT_URL)
     }
     val uiState by appViewModel.uiState
-    var selectedOrder by remember { mutableStateOf<OrderHistoryItem?>(null) }
+    var selectedOrderNumber by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAdminOrder by remember { mutableStateOf<AdminOrder?>(null) }
     val connectivityStatus by connectivityObserver.status.collectAsState(
         initial = if (connectivityObserver.isCurrentlyConnected()) {
@@ -150,10 +149,10 @@ internal fun AppNavigation(
                                 .remove("webpay_order_number")
                                 .apply()
                             appViewModel.clearOrder()
-                            selectedOrder = OrderHistoryManager.items.firstOrNull {
+                            selectedOrderNumber = OrderHistoryManager.items.firstOrNull {
                                 it.orderNumber == orderNumber
-                            }
-                            val destination = if (selectedOrder == null) {
+                            }?.orderNumber
+                            val destination = if (selectedOrderNumber == null) {
                                 AppRoutes.ORDER_HISTORY
                             } else {
                                 AppRoutes.ORDER_DETAIL
@@ -382,11 +381,11 @@ internal fun AppNavigation(
                     CartManager.removeItem(index)
                 },
                 onCheckout = { username ->
-                    val total = CartManager.total()
-                    val itemCount = CartManager.items.sumOf { it.quantity }
+                    val items = CartManager.items.toList()
+                    val total = items.sumOf { it.unitPrice * it.quantity }
+                    val itemCount = items.sumOf { it.quantity }
                     val orderNumber = generateOrderNumber()
-                    val productsSummary = formatProductsForSheet(CartManager.items)
-                    appViewModel.prepareOrder(total, itemCount, orderNumber, productsSummary, username)
+                    appViewModel.prepareOrder(total, itemCount, orderNumber, items, username)
                     navController.navigate(AppRoutes.ORDER_CONFIRMATION) {
                         launchSingleTop = true
                     }
@@ -402,154 +401,45 @@ internal fun AppNavigation(
                 totalPaid = uiState.pendingOrderTotal,
                 totalProducts = uiState.pendingOrderItemCount,
                 orderNumber = uiState.pendingOrderNumber,
-                productsSummary = uiState.pendingOrderProducts,
                 username = uiState.pendingOrderUsername,
-                onContinueToPayment = {
-                    navController.navigate(AppRoutes.CHECKOUT) { launchSingleTop = true }
-                }
-            )
-        }
-        composable(AppRoutes.CHECKOUT) {
-            CheckoutScreen(
-                total = uiState.pendingOrderTotal,
-                orderNumber = uiState.pendingOrderNumber,
-                isConnected = isConnected,
-                onBack = { navController.popBackStack() },
-                submitTransfer = {
-                    val orderNumber = uiState.pendingOrderNumber
-                    val alreadyCreated = checkoutRecoveryPreferences.getString("order_number", null) == orderNumber
-                    val creationResult = if (alreadyCreated) {
-                        Result.success(Unit)
-                    } else {
-                        val fcmToken = fcmTokenProvider.getToken().getOrNull()
-                        orderRepository.sendOrder(
-                            OrderRequest(
-                                orderNumber = orderNumber,
-                                products = uiState.pendingOrderProducts,
-                                quantityTotal = uiState.pendingOrderItemCount,
-                                totalPaid = uiState.pendingOrderTotal,
-                                estimatedTime = "${uiState.pendingOrderItemCount * 5} minutos",
-                                username = uiState.pendingOrderUsername,
-                                fcmToken = fcmToken
-                            )
-                        ).onSuccess {
-                            checkoutRecoveryPreferences.edit().putString("order_number", orderNumber).apply()
-                        }
-                    }
-                    if (creationResult.isFailure) {
-                        Result.failure(IllegalStateException("No fue posible enviar el pedido"))
-                    } else {
-                        orderRepository.reportTransfer(orderNumber).fold(
-                            onSuccess = { Result.success(Unit) },
-                            onFailure = {
-                                Result.failure(IllegalStateException(
-                                    "El pedido fue creado, pero no fue posible registrar la transferencia. Reintenta la confirmación del pago."
-                                ))
-                            }
-                        )
-                    }
-                },
-                submitWebpay = {
-                    val orderNumber = uiState.pendingOrderNumber
-                    val pendingWebpayOrder = checkoutRecoveryPreferences
-                        .getString("webpay_order_number", "")
-                        .orEmpty()
-                    validateWebpayStartOrder(orderNumber, pendingWebpayOrder).fold(
-                        onFailure = { Result.failure(it) },
-                        onSuccess = {
-                            val alreadyCreated = pendingWebpayOrder == orderNumber
-                            val creationResult = if (alreadyCreated) {
-                                Result.success(Unit)
-                            } else {
-                                val fcmToken = fcmTokenProvider.getToken().getOrNull()
-                                orderRepository.sendOrder(
-                                    OrderRequest(
-                                        orderNumber = orderNumber,
-                                        products = uiState.pendingOrderProducts,
-                                        quantityTotal = uiState.pendingOrderItemCount,
-                                        totalPaid = uiState.pendingOrderTotal,
-                                        estimatedTime = "${uiState.pendingOrderItemCount * 5} minutos",
-                                        username = uiState.pendingOrderUsername,
-                                        fcmToken = fcmToken
-                                    )
-                                ).onSuccess {
-                                    checkoutRecoveryPreferences.edit()
-                                        .putString("order_number", orderNumber)
-                                        .putString("webpay_order_number", orderNumber)
-                                        .apply()
-                                    checkoutCartSnapshotStorage.saveItems(CartManager.items.toList())
-                                }
-                            }
-                            if (creationResult.isFailure) {
-                                Result.failure(IllegalStateException("No fue posible enviar el pedido"))
-                            } else {
-                                orderRepository.createWebpayTransaction(orderNumber).onSuccess {
-                                    if (OrderHistoryManager.items.none { it.orderNumber == orderNumber }) {
-                                        OrderHistoryManager.add(OrderHistoryItem(
-                                            orderNumber = orderNumber,
-                                            productsSummary = uiState.pendingOrderProducts,
-                                            quantityTotal = uiState.pendingOrderItemCount,
-                                            totalPaid = uiState.pendingOrderTotal,
-                                            estimatedTimeMinutes = uiState.pendingOrderItemCount * 5,
-                                            username = uiState.pendingOrderUsername,
-                                            createdAt = System.currentTimeMillis(),
-                                            status = OrderStatus.PENDING_REVIEW,
-                                            paymentStatus = "pending",
-                                            paymentMethod = "webpay"
-                                        ))
-                                    }
-                                }
-                            }
+                submitOrder = {
+                    val pending = uiState
+                    val request = OrderRequest(
+                        orderNumber = pending.pendingOrderNumber,
+                        items = pending.pendingOrderItems,
+                        expectedTotal = pending.pendingOrderTotal,
+                        username = pending.pendingOrderUsername,
+                        fcmToken = if (BuildConfig.FIREBASE_PUSH_ENABLED) {
+                            fcmTokenProvider.getToken().getOrNull()
+                        } else {
+                            null
                         }
                     )
-                },
-                onCompleted = {
-                    val completedOrderNumber = uiState.pendingOrderNumber
-                    val pendingWebpayOrder = checkoutRecoveryPreferences
-                        .getString("webpay_order_number", "")
-                        .orEmpty()
-                    val recoveryEditor = checkoutRecoveryPreferences.edit().remove("order_number")
-                    if (isPendingWebpayOrder(completedOrderNumber, pendingWebpayOrder)) {
-                        checkoutCartSnapshotStorage.clear()
-                        recoveryEditor.remove("webpay_order_number")
+                    orderRepository.sendOrder(request).map { receipt ->
+                        if (OrderHistoryManager.items.none { it.orderNumber == request.orderNumber }) {
+                            OrderHistoryManager.add(OrderHistoryItem(
+                                orderNumber = request.orderNumber,
+                                productsSummary = receipt.products,
+                                quantityTotal = receipt.quantity,
+                                totalPaid = receipt.amount,
+                                estimatedTimeMinutes = receipt.quantity * 5,
+                                username = request.username,
+                                createdAt = System.currentTimeMillis(),
+                                status = OrderStatus.PENDING_REVIEW,
+                                paymentMethod = "transfer"
+                            ))
+                        }
                     }
-                    recoveryEditor.apply()
-                    OrderHistoryManager.add(
-                        OrderHistoryItem(
-                            orderNumber = uiState.pendingOrderNumber,
-                            productsSummary = uiState.pendingOrderProducts,
-                            quantityTotal = uiState.pendingOrderItemCount,
-                            totalPaid = uiState.pendingOrderTotal,
-                            estimatedTimeMinutes = uiState.pendingOrderItemCount * 5,
-                            username = uiState.pendingOrderUsername,
-                            createdAt = System.currentTimeMillis(),
-                            status = OrderStatus.PENDING_REVIEW,
-                            paymentStatus = "reported",
-                            paymentMethod = "transfer"
-                        )
-                    )
+                },
+                onOrderSaved = {
+                    selectedOrderNumber = uiState.pendingOrderNumber
                     CartManager.clear()
-
-                    navController.navigate(AppRoutes.ORDER_SENT) {
-                        popUpTo(AppRoutes.ORDER_CONFIRMATION) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                }
-            )
-        }
-        composable(AppRoutes.ORDER_SENT) {
-            OrderSentScreen(
-                totalPaid = uiState.pendingOrderTotal,
-                orderNumber = uiState.pendingOrderNumber,
-                username = uiState.pendingOrderUsername,
-                estimatedTimeMinutes = uiState.pendingOrderItemCount * 5,
-                onBackToMenu = {
                     appViewModel.clearOrder()
-
-                    navController.navigate(AppRoutes.HOME) {
-                        popUpTo(AppRoutes.HOME) { inclusive = true }
+                    navController.navigate(AppRoutes.ORDER_HISTORY) {
+                        popUpTo(AppRoutes.CART) { inclusive = true }
                         launchSingleTop = true
                     }
+                    navController.navigate(AppRoutes.ORDER_DETAIL) { launchSingleTop = true }
                 }
             )
         }
@@ -574,7 +464,8 @@ internal fun AppNavigation(
                                 if (remoteUpdate.status != order.status ||
                                     remoteUpdate.rejectionReason != order.rejectionReason ||
                                     remoteUpdate.rejectionDetail != order.rejectionDetail ||
-                                    remoteUpdate.paymentStatus != order.paymentStatus
+                                    remoteUpdate.paymentStatus != order.paymentStatus ||
+                                    remoteUpdate.paymentMethod != order.paymentMethod
                                 ) {
                                     val wasUpdated = OrderHistoryManager.updateStatus(
                                         orderNumber = order.orderNumber,
@@ -602,20 +493,16 @@ internal fun AppNavigation(
                 onBack = { navController.popBackStack() },
                 onClearHistory = { OrderHistoryManager.clear() },
                 onOrderClick = { order ->
-                    selectedOrder = order
+                    selectedOrderNumber = order.orderNumber
                     navController.navigate(AppRoutes.ORDER_DETAIL)
                 }
             )
         }
         composable(AppRoutes.ORDER_DETAIL) {
-            val order = selectedOrder
+            val order = OrderHistoryManager.items.firstOrNull { it.orderNumber == selectedOrderNumber }
             if (order == null) {
                 navController.popBackStack()
             } else {
-                var resolvedStatus by remember(order.orderNumber) {
-                    mutableStateOf(order.status)
-                }
-
                 LaunchedEffect(order.orderNumber, isConnected) {
                     while (isActive) {
                         if (isConnected) {
@@ -626,23 +513,12 @@ internal fun AppNavigation(
                             }
 
                             result.onSuccess { update ->
-                                if (update.status != resolvedStatus ||
-                                    update.rejectionReason != order.rejectionReason ||
-                                    update.rejectionDetail != order.rejectionDetail ||
-                                    update.paymentStatus != order.paymentStatus
-                                ) {
-                                    val wasUpdated = OrderHistoryManager.updateStatus(
+                                if (OrderHistoryManager.updateStatus(order.orderNumber, update)) {
+                                    orderStatusNotifier.notifyStatusChange(
                                         orderNumber = order.orderNumber,
-                                        update = update
+                                        newStatus = update.status,
+                                        rejectionReason = update.rejectionReason
                                     )
-                                    if (wasUpdated) {
-                                        resolvedStatus = update.status
-                                        orderStatusNotifier.notifyStatusChange(
-                                            orderNumber = order.orderNumber,
-                                            newStatus = update.status,
-                                            rejectionReason = update.rejectionReason
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -653,10 +529,8 @@ internal fun AppNavigation(
 
                 OrderDetailScreen(
                     isConnected = isConnected,
-                    order = OrderHistoryManager.items.firstOrNull {
-                        it.orderNumber == order.orderNumber
-                    } ?: order,
-                    status = resolvedStatus,
+                    order = order,
+                    loadTransferDetails = orderRepository::getTransferDetails,
                     onBack = { navController.popBackStack() }
                 )
             }

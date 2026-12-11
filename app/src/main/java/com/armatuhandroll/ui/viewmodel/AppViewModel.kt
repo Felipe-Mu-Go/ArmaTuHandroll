@@ -3,6 +3,7 @@ package com.armatuhandroll.ui.viewmodel
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
+import com.armatuhandroll.domain.model.CartItem
 import com.armatuhandroll.domain.model.IngredientCustomization
 import com.armatuhandroll.domain.model.Product
 import com.armatuhandroll.ui.state.AppUiState
@@ -63,14 +64,14 @@ internal class AppViewModel : ViewModel() {
         total: Int,
         itemCount: Int,
         orderNumber: String,
-        productsSummary: String,
+        items: List<CartItem>,
         username: String
     ) {
         _uiState.value = _uiState.value.copy(
             pendingOrderTotal = total,
             pendingOrderItemCount = itemCount,
             pendingOrderNumber = orderNumber,
-            pendingOrderProducts = productsSummary,
+            pendingOrderItems = items,
             pendingOrderUsername = username.trim()
         )
     }
