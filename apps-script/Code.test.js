@@ -6,6 +6,7 @@ class FakeSheet {
   constructor(rows) {
     this.rows = rows.map((row) => row.slice());
     this.notes = rows.map((row) => row.map(() => ""));
+    this.appendedRows = [];
     this.writes = 0;
     this.reads = 0;
   }
@@ -23,7 +24,7 @@ class FakeSheet {
         .map((values) => values.slice(column - 1, column - 1 + columnCount)),
       setValue: (value) => {
         while (this.rows.length < row) this.rows.push([]);
-        this.rows[row - 1][column - 1] = value;
+        this.rows[row - 1][column - 1] = this.parseCell(value);
         this.writes += 1;
       },
       setNote: (value) => {
@@ -37,7 +38,15 @@ class FakeSheet {
       }
     };
   }
-  appendRow(row) { this.rows.push(row.slice()); this.notes.push(row.map(() => "")); this.writes += 1; }
+  appendRow(row) {
+    this.appendedRows.push(row.slice());
+    this.rows.push(Array.from(row, (value) => this.parseCell(value)));
+    this.notes.push(row.map(() => ""));
+    this.writes += 1;
+  }
+  parseCell(value) {
+    return typeof value === "string" && value.startsWith("'") ? value.slice(1) : value;
+  }
 }
 
 function harness({ transactionStatus = "pending", paymentStatus = "pending", missingPayment = false,
@@ -56,7 +65,12 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
     ["order", "date", "products", "quantity", "amount", "eta", "name", "status"],
     ["ORDER-1", "now", "items", 1, orderAmount, "", "name", "pending_review"]
   ]);
-  const sheets = { WEBPAY_TRANSACTIONS: transactions, PAYMENTS: payments, "Hoja 1": orders };
+  const adminDevices = new FakeSheet([
+    ["installation_id", "label", "active"],
+    ["ADMIN", "Admin de prueba", true],
+    ["INACTIVE", "Dispositivo dado de baja", false]
+  ]);
+  const sheets = { WEBPAY_TRANSACTIONS: transactions, PAYMENTS: payments, "Hoja 1": orders, ADMIN_DEVICES: adminDevices };
   const spreadsheet = {
     getSheetByName: (name) => sheets[name] || null,
     getSpreadsheetTimeZone: () => "UTC"
@@ -383,7 +397,7 @@ test("commit does not charge a pending attempt after another attempt confirmed",
 
 test("listOrders performs the same local repair as client polling", () => {
   const state = harness({ transactionStatus: "confirmed", paymentStatus: "pending" });
-  const response = JSON.parse(state.sandbox.doGet({ parameter: { action: "listOrders" } }).text);
+  const response = postTransfer(state, { action: "listOrders", installationId: "ADMIN" });
   assert.equal(response.orders[0].paymentStatus, "confirmed");
   assert.deepEqual(statuses(state), ["confirmed", "confirmed"]);
 });
@@ -477,7 +491,7 @@ test("admin batch reconciliation scans each financial sheet a constant number of
   }
   state.transactions.reads = 0;
   state.payments.reads = 0;
-  state.sandbox.doGet({ parameter: { action: "listOrders" } });
+  postTransfer(state, { action: "listOrders", installationId: "ADMIN" });
   assert.equal(state.transactions.reads, 1);
   assert.equal(state.payments.reads, 2); // índice de reconciliación + mapa final de respuesta.
 });
@@ -496,7 +510,7 @@ test("admin list repairs confirmed transactions outside its visual 50-order wind
   for (let index = 2; index <= 61; index++) {
     orders.appendRow([`ORDER-${index}`, "now", "items", 1, 1000, "", "name", "pending_review"]);
   }
-  const response = JSON.parse(state.sandbox.doGet({ parameter: { action: "listOrders" } }).text);
+  const response = postTransfer(state, { action: "listOrders", installationId: "ADMIN" });
   assert.equal(response.orders.length, 50);
   assert.equal(response.orders.some((order) => order.orderNumber === "ORDER-1"), false);
   assert.equal(state.payments.rows.find((row) => row[0] === "PAY-1")[5], "confirmed");
@@ -747,7 +761,7 @@ test("confirmed attempt among multiple attempts blocks irreversible change witho
 
 test("listPayments endpoint reconciles confirmed Webpay before responding", () => {
   const state = harness({ transactionStatus: "confirmed", paymentStatus: "pending" });
-  const response = JSON.parse(state.sandbox.doGet({ parameter: { action: "listPayments" } }).text);
+  const response = postTransfer(state, { action: "listPayments", installationId: "ADMIN" });
   assert.equal(response.payments.length, 1);
   assert.equal(response.payments[0].paymentStatus, "confirmed");
   assert.deepEqual(statuses(state), ["confirmed", "confirmed"]);
@@ -816,7 +830,6 @@ for (const specialOrder of ["__proto__", "constructor"]) {
 
 function transferHarness() {
   const state = harness();
-  state.sandbox.isAdminDeviceAuthorized_ = (id) => id === "ADMIN";
   state.transactions.rows.splice(1);
   state.payments.rows.splice(1);
   Object.assign(state.scriptProperties, {
@@ -833,12 +846,15 @@ function postTransfer(state, payload) {
   return JSON.parse(state.sandbox.doPost({ postData: { contents: JSON.stringify(payload) } }).text);
 }
 
-function createTransferOrder(state, orderNumber = "PED-12345") {
+function createTransferOrder(state, orderNumber = "PED-12345", overrides = {}) {
   return postTransfer(state, {
     action: "createTransferOrder",
     order: {
-      pedido_numero: orderNumber, productos: "Handroll x1",
-      cantidad_total: 1, total_pagado: 12500, nombre_usuario: "Cliente"
+      pedido_numero: orderNumber,
+      items: [{ productId: 1, quantity: 1, proteins: ["Pollo"], bases: ["Palta"], vegetables: ["Choclo"] }],
+      expectedTotal: 3500,
+      nombre_usuario: "Cliente",
+      ...overrides
     }
   });
 }
@@ -846,7 +862,7 @@ function createTransferOrder(state, orderNumber = "PED-12345") {
 function verifyTransfer(state, changes = {}) {
   return postTransfer(state, {
     action: "verifyTransferAndPrepare", orderNumber: "PED-12345", installationId: "ADMIN",
-    proofReceived: true, receivedAmount: 12500, bankReference: "00ab-1", ...changes
+    proofReceived: true, receivedAmount: 3500, bankReference: "00ab-1", ...changes
   });
 }
 
@@ -861,7 +877,7 @@ test("checkout saves the order once before returning transfer instructions", () 
   assert.equal(state.orders.rows.length, 3);
   assert.equal(state.orders.rows[2][7], "pending_review");
   assert.equal(getDetails().account.accountNumber, "001234");
-  assert.equal(getDetails().amount, 12500);
+  assert.equal(getDetails().amount, 3500);
   assert.equal(verifyTransfer(state).success, true);
   assert.equal(getDetails().success, false);
 });
@@ -890,7 +906,7 @@ test("unverified orders stay in review and cannot use the legacy preparation or 
   const state = transferHarness();
   createTransferOrder(state);
   for (const changes of [
-    { proofReceived: false }, { proofReceived: "true" }, { receivedAmount: 12499 },
+    { proofReceived: false }, { proofReceived: "true" }, { receivedAmount: 3499 },
     { bankReference: "" }, { installationId: "CLIENT" }
   ]) {
     assert.equal(verifyTransfer(state, changes).success, false);
@@ -950,6 +966,89 @@ test("an unpaid order can be rejected for a missing transfer and cannot be verif
   assert.equal(response.rejectionReason, "transfer_not_received");
   assert.equal(verifyTransfer(state).success, false);
   assert.equal(state.payments.rows.length, 1);
+});
+
+test("admin lists require an active device and cannot be read through GET", () => {
+  const state = harness({ transactionStatus: "confirmed", paymentStatus: "confirmed" });
+  for (const [action, field] of [["listOrders", "orders"], ["listPayments", "payments"]]) {
+    const legacyRequest = state.sandbox.doGet({ parameter: { action, installationId: "ADMIN" } });
+    assert.equal(JSON.parse(legacyRequest.text).success, false);
+    for (const installationId of [undefined, "CLIENT", "INACTIVE"]) {
+      const response = postTransfer(state, { action, installationId });
+      assert.equal(response.success, false);
+      assert.equal(response[field], undefined);
+    }
+    assert.equal(state.orders.reads, 0);
+    assert.equal(state.payments.reads, 0);
+    assert.equal(state.transactions.reads, 0);
+  }
+  assert.equal(postTransfer(state, { action: "validateAdminDevice", installationId: "ADMIN" }).authorized, true);
+  assert.equal(postTransfer(state, { action: "validateAdminDevice", installationId: "INACTIVE" }).authorized, false);
+  assert.equal(postTransfer(state, { action: "listOrders", installationId: "ADMIN" }).orders.length, 1);
+  assert.equal(postTransfer(state, { action: "listPayments", installationId: "ADMIN" }).payments.length, 1);
+});
+
+test("transfer pricing uses server products, extras and quantities", () => {
+  const state = transferHarness();
+  const receipt = createTransferOrder(state, "PED-MIXED", {
+    items: [
+      { productId: 1, quantity: 2, proteins: ["Pollo", "Camarón"], bases: ["Palta", "Queso crema"], vegetables: ["Choclo", "Cebollín"] },
+      { productId: 2, quantity: 1, proteins: [], bases: ["Queso crema", "Palta"], vegetables: [] },
+      { productId: 3, quantity: 1, proteins: [], bases: [], vegetables: [] },
+      { productId: 4, quantity: 1, proteins: ["Palmito"], bases: [], vegetables: ["Ciboulette"] }
+    ],
+    expectedTotal: 29000,
+    total_pagado: 1,
+    cantidad_total: 1,
+    productos: "Resumen de cliente"
+  });
+  assert.equal(receipt.amount, 29000);
+  assert.equal(receipt.quantity, 5);
+  assert.match(receipt.products, /Handroll x2.*SushiBurger x1.*Bases incluidas.*SushiPleto x1.*Gohan x1/);
+  assert.deepEqual(state.orders.rows[2].slice(2, 5), [receipt.products, 5, 29000]);
+});
+
+test("invalid totals, products, quantities and selections leave the sheet untouched", () => {
+  const state = transferHarness();
+  const item = { productId: 1, quantity: 1, proteins: [], bases: [], vegetables: [] };
+  assert.equal(createTransferOrder(state, "PED-12345", { expectedTotal: 1 }).success, false);
+  assert.equal(createTransferOrder(state, "PED-12345", { items: undefined }).success, false);
+  for (const overrides of [
+    { productId: 999 }, { quantity: 0 }, { proteins: ["Pollo", "Pollo"] }, { bases: ["Queso rallado"] }
+  ]) {
+    assert.equal(createTransferOrder(state, "PED-12345", { items: [{ ...item, ...overrides }] }).success, false);
+  }
+  assert.equal(state.orders.writes, 0);
+});
+
+test("formula-shaped customer names are written as literal text and retry cleanly", () => {
+  const state = transferHarness();
+  const customerName = "=1+1";
+  const overrides = { nombre_usuario: customerName };
+  assert.equal(createTransferOrder(state, "PED-12345", overrides).success, true);
+  assert.equal(state.orders.appendedRows[0][6], "'" + customerName);
+  assert.equal(state.orders.rows[2][6], customerName);
+  assert.equal(createTransferOrder(state, "PED-12345", overrides).success, true);
+  assert.equal(state.orders.appendedRows.length, 1);
+});
+
+test("a structured order proceeds from transfer review through delivery", () => {
+  const state = transferHarness();
+  const orderNumber = "PED-12345";
+  const status = () => JSON.parse(state.sandbox.doGet({
+    parameter: { orderNumber }
+  }).text);
+  assert.equal(createTransferOrder(state).success, true);
+  assert.equal(status().status, "pending_review");
+  assert.equal(verifyTransfer(state).status, "preparing");
+  for (const newStatus of ["ready_for_pickup", "delivered"]) {
+    assert.equal(postTransfer(state, {
+      action: "updateOrderStatus", orderNumber, installationId: "ADMIN", newStatus
+    }).success, true);
+  }
+  assert.equal(status().status, "delivered");
+  assert.equal(status().paymentStatus, "confirmed");
+  assert.equal(status().paymentMethod, "transfer");
 });
 
 let passed = 0;

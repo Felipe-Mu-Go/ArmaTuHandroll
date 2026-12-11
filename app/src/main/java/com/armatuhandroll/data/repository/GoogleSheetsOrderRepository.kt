@@ -3,31 +3,37 @@ package com.armatuhandroll.data.repository
 import com.armatuhandroll.BuildConfig
 import com.armatuhandroll.domain.model.BankTransferDetails
 import com.armatuhandroll.domain.model.OrderRequest
+import com.armatuhandroll.domain.model.TransferOrderReceipt
 import com.armatuhandroll.domain.repository.OrderRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 internal val APPS_SCRIPT_ENDPOINT_URL: String = BuildConfig.APPS_SCRIPT_OVERRIDE.ifEmpty {
     "https://script.google.com/macros/s/AKfycbzuA1_DjOwtrn0vl9pPEsfXExNFaLfW3akImx_Fd_nDMSxyTxYwRBOAk9sIMH4mbkPz7g/exec"
 }
 
 internal class GoogleSheetsOrderRepository : OrderRepository {
-    override suspend fun sendOrder(order: OrderRequest): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun sendOrder(order: OrderRequest): Result<TransferOrderReceipt> = withContext(Dispatchers.IO) {
         runCatching {
+            val items = JSONArray()
+            order.items.forEach { item ->
+                val customization = item.customization
+                items.put(JSONObject()
+                    .put("productId", item.productId)
+                    .put("quantity", item.quantity)
+                    .put("proteins", JSONArray(customization?.proteins.orEmpty()))
+                    .put("bases", JSONArray(customization?.bases.orEmpty()))
+                    .put("vegetables", JSONArray(customization?.vegetables.orEmpty())))
+            }
             val orderData = JSONObject()
                 .put("pedido_numero", order.orderNumber)
-                .put("fecha_hora", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()))
-                .put("productos", order.products)
-                .put("cantidad_total", order.quantityTotal)
-                .put("total_pagado", order.totalPaid)
-                .put("tiempo_estimado", order.estimatedTime)
+                .put("items", items)
+                .put("expectedTotal", order.expectedTotal)
                 .put("nombre_usuario", order.username.trim())
                 .put("fcm_token", order.fcmToken.orEmpty())
             val response = request(APPS_SCRIPT_ENDPOINT_URL, JSONObject()
@@ -37,6 +43,7 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
                 response.optString("orderNumber") == order.orderNumber) {
                 "El servicio de pedidos aún no está listo para recibir transferencias."
             }
+            TransferOrderReceipt(response.getInt("amount"), response.getString("products"), response.getInt("quantity"))
         }
     }
 

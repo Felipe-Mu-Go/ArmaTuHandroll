@@ -9,7 +9,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="@string/app_name"
+        android:label="${launcherLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.ArmaTuHandroll">
         <activity
@@ -29,7 +29,7 @@
 
                 <data
                     android:host="payment-return"
-                    android:scheme="armatuhandroll" />
+                    android:scheme="${paymentReturnScheme}" />
             </intent-filter>
         </activity>
 

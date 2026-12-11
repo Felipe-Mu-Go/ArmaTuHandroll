@@ -40,6 +40,20 @@ Antes de publicar la nueva versión de Apps Script:
    Publica el backend y la nueva app de forma coordinada. Los cambios en GitHub
    por sí solos no actualizan el Apps Script que usa la app instalada.
 
+El catálogo de precios y extras del servidor está en `apps-script/Code.gs`.
+Actualízalo junto con `ProductCatalog` e `IngredientCustomization` cuando cambien
+los productos o sus precios. El servidor comprueba que su total coincide con el
+que vio el cliente antes de registrar el pedido.
+
+Para instalar la app de prueba junto a la habitual, compila con las propiedades
+`-ParmaStandaloneTransferTest=true` y `-ParmaTestAppsScriptUrl=<URL /exec de prueba>`
+al ejecutar `gradlew assembleDebug`. El APK se genera en
+`app/build/standalone-transfer/outputs/apk/debug/`, con el nombre **Arma Tu Handroll
+Pruebas** en el teléfono y sin notificaciones de Firebase. Compila para el
+emulador con la misma URL de prueba y sin la primera propiedad para conservar
+su autorización en `ADMIN_DEVICES`. Para verificar ambos APK, actualiza primero
+la implementación de prueba con el `Code.gs` del mismo commit.
+
 ## Webpay Plus (integración histórica)
 
 El inicio de nuevos pagos Webpay está desactivado. La configuración siguiente se

@@ -1,13 +1,23 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.google.gms.google-services")
+    id("com.google.gms.google-services") apply false
 }
 
+val standaloneTransferTest = providers.gradleProperty("armaStandaloneTransferTest").orNull == "true"
 val transferTestEndpoint = providers.gradleProperty("armaTestAppsScriptUrl").orElse("").get()
 require(transferTestEndpoint.isEmpty() ||
     Regex("https://script\\.google\\.com/macros/s/[A-Za-z0-9_-]+/exec").matches(transferTestEndpoint)) {
     "armaTestAppsScriptUrl debe ser la URL /exec de una implementación de Apps Script"
+}
+require(!standaloneTransferTest || transferTestEndpoint.isNotEmpty()) {
+    "La app de prueba independiente requiere armaTestAppsScriptUrl"
+}
+
+if (standaloneTransferTest) {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/standalone-transfer"))
+} else {
+    apply(plugin = "com.google.gms.google-services")
 }
 
 android {
@@ -21,6 +31,9 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "APPS_SCRIPT_OVERRIDE", "\"\"")
+        buildConfigField("boolean", "FIREBASE_PUSH_ENABLED", "true")
+        manifestPlaceholders["launcherLabel"] = "@string/app_name"
+        manifestPlaceholders["paymentReturnScheme"] = "armatuhandroll"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -31,6 +44,12 @@ android {
     buildTypes {
         debug {
             buildConfigField("String", "APPS_SCRIPT_OVERRIDE", "\"$transferTestEndpoint\"")
+            if (standaloneTransferTest) {
+                applicationIdSuffix = ".transferpruebas"
+                manifestPlaceholders["launcherLabel"] = "Arma Tu Handroll Pruebas"
+                manifestPlaceholders["paymentReturnScheme"] = "armatuhandroll-transferpruebas"
+                buildConfigField("boolean", "FIREBASE_PUSH_ENABLED", "false")
+            }
         }
         release {
             isMinifyEnabled = false
@@ -58,6 +77,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+androidComponents {
+    if (standaloneTransferTest) {
+        beforeVariants(selector().withBuildType("release")) { it.enable = false }
     }
 }
 

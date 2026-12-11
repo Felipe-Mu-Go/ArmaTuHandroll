@@ -42,25 +42,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        FirebaseMessaging.getInstance()
-            .token
-            .addOnCompleteListener { task ->
-                if (!task.isSuccessful) {
-                    Log.w(
+        if (BuildConfig.FIREBASE_PUSH_ENABLED) {
+            FirebaseMessaging.getInstance()
+                .token
+                .addOnCompleteListener { task ->
+                    if (!task.isSuccessful) {
+                        Log.w(
+                            FCM_LOG_TAG,
+                            "No fue posible obtener el token FCM.",
+                            task.exception
+                        )
+                        return@addOnCompleteListener
+                    }
+
+                    val token = task.result
+
+                    Log.d(
                         FCM_LOG_TAG,
-                        "No fue posible obtener el token FCM.",
-                        task.exception
+                        "Token FCM actual: $token"
                     )
-                    return@addOnCompleteListener
                 }
-
-                val token = task.result
-
-                Log.d(
-                    FCM_LOG_TAG,
-                    "Token FCM actual: $token"
-                )
-            }
+        }
 
         CartManager.initialize(
             SharedPreferencesCartStorage(applicationContext)

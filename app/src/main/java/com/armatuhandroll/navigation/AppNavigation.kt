@@ -15,6 +15,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.armatuhandroll.BuildConfig
 import com.armatuhandroll.SplashScreen
 import com.armatuhandroll.core.connectivity.ConnectivityObserver
 import com.armatuhandroll.core.connectivity.ConnectivityStatus
@@ -37,7 +38,6 @@ import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderRequest
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.model.ProductCustomizationConfig
-import com.armatuhandroll.domain.order.formatProductsForSheet
 import com.armatuhandroll.domain.order.generateOrderNumber
 import com.armatuhandroll.domain.repository.OrderRepository
 import com.armatuhandroll.domain.repository.OrderStatusRepository
@@ -381,11 +381,11 @@ internal fun AppNavigation(
                     CartManager.removeItem(index)
                 },
                 onCheckout = { username ->
-                    val total = CartManager.total()
-                    val itemCount = CartManager.items.sumOf { it.quantity }
+                    val items = CartManager.items.toList()
+                    val total = items.sumOf { it.unitPrice * it.quantity }
+                    val itemCount = items.sumOf { it.quantity }
                     val orderNumber = generateOrderNumber()
-                    val productsSummary = formatProductsForSheet(CartManager.items)
-                    appViewModel.prepareOrder(total, itemCount, orderNumber, productsSummary, username)
+                    appViewModel.prepareOrder(total, itemCount, orderNumber, items, username)
                     navController.navigate(AppRoutes.ORDER_CONFIRMATION) {
                         launchSingleTop = true
                     }
@@ -406,21 +406,23 @@ internal fun AppNavigation(
                     val pending = uiState
                     val request = OrderRequest(
                         orderNumber = pending.pendingOrderNumber,
-                        products = pending.pendingOrderProducts,
-                        quantityTotal = pending.pendingOrderItemCount,
-                        totalPaid = pending.pendingOrderTotal,
-                        estimatedTime = "${pending.pendingOrderItemCount * 5} minutos",
+                        items = pending.pendingOrderItems,
+                        expectedTotal = pending.pendingOrderTotal,
                         username = pending.pendingOrderUsername,
-                        fcmToken = fcmTokenProvider.getToken().getOrNull()
+                        fcmToken = if (BuildConfig.FIREBASE_PUSH_ENABLED) {
+                            fcmTokenProvider.getToken().getOrNull()
+                        } else {
+                            null
+                        }
                     )
-                    orderRepository.sendOrder(request).onSuccess {
+                    orderRepository.sendOrder(request).map { receipt ->
                         if (OrderHistoryManager.items.none { it.orderNumber == request.orderNumber }) {
                             OrderHistoryManager.add(OrderHistoryItem(
                                 orderNumber = request.orderNumber,
-                                productsSummary = request.products,
-                                quantityTotal = request.quantityTotal,
-                                totalPaid = request.totalPaid,
-                                estimatedTimeMinutes = request.quantityTotal * 5,
+                                productsSummary = receipt.products,
+                                quantityTotal = receipt.quantity,
+                                totalPaid = receipt.amount,
+                                estimatedTimeMinutes = receipt.quantity * 5,
                                 username = request.username,
                                 createdAt = System.currentTimeMillis(),
                                 status = OrderStatus.PENDING_REVIEW,
