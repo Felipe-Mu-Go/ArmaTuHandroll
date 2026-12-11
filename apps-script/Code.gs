@@ -16,41 +16,39 @@ function doPost(e) {
       return createJsonResponse({ success: false, message: "Webpay está deshabilitado. Actualiza la app para pagar por transferencia." });
     }
 
-    if (data.action === "createTransferOrder") {
-      if (!getTransferAccount_()) {
-        return createJsonResponse({ success: false, message: "La cuenta para transferencias aún no está configurada" });
-      }
-      return createOrder_(data.order || {});
-    }
+    if (data.action === "listOrderStatuses") return listOrderStatuses_(data.orderNumbers);
 
-    if (data.action === "validateAdminDevice") {
-      return createJsonResponse({ success: true, authorized: isAdminDeviceAuthorized_(data.installationId) });
-    }
+    if (data.action === "createTransferOrder") return createOrder_(data.order || {});
+
+    if (data.action === "signInAdmin") return signInAdmin_(data);
+    if (data.action === "signOutAdmin") return signOutAdmin_(data);
 
     if (data.action === "listOrders" || data.action === "listPayments") {
-      if (!isAdminDeviceAuthorized_(data.installationId)) {
-        return createJsonResponse({ success: false, message: "Dispositivo no autorizado" });
-      }
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
       if (data.action === "listOrders") return listOrders_();
       reconcileWebpayOrdersForRead_([]);
       return listPayments_();
     }
 
     if (data.action === "updateOrderStatus") {
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
       return updateOrderStatus_(data);
     }
 
     if (data.action === "registerPayment") {
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
       return registerPayment_(data);
     }
 
     if (data.action === "rejectOrder") {
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
       return rejectOrder_(data);
     }
     if (data.action === "reportTransfer") {
       return reportTransfer_(data);
     }
     if (data.action === "verifyTransferAndPrepare") {
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
       return confirmTransfer_(data);
     }
 
@@ -86,6 +84,7 @@ function priceTransferOrder_(items) {
   var amount = 0;
   var quantity = 0;
   var summary = [];
+  var unitPrices = [];
   for (var index = 0; index < items.length; index++) {
     var item = items[index];
     if (!item || !Number.isInteger(item.productId) || !Number.isInteger(item.quantity) ||
@@ -107,9 +106,10 @@ function priceTransferOrder_(items) {
       selections.push(item.bases.length ? "Bases incluidas: " + item.bases.join(", ") : "Sin palta ni queso crema");
     }
     if (item.vegetables.length) selections.push("Vegetales: " + item.vegetables.join(", "));
+    unitPrices.push(product.price + extra);
     summary.push(product.name + " x" + item.quantity + (selections.length ? " (" + selections.join("; ") + ")" : ""));
   }
-  return { amount: amount, quantity: quantity, products: summary.join(" | ") };
+  return { amount: amount, quantity: quantity, products: summary.join(" | "), unitPrices: unitPrices };
 }
 
 function sheetLiteral_(text) {
@@ -120,19 +120,21 @@ function sheetLiteral_(text) {
 function createOrder_(data) {
   var orderNumber = typeof data.pedido_numero === "string" ? data.pedido_numero.trim() : "";
   if (!/^PED-[A-Z0-9-]{5,40}$/.test(orderNumber)) {
-    return createJsonResponse({ success: false, message: "El número del pedido no es válido" });
+    return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "El número del pedido no es válido" });
   }
   var username = typeof data.nombre_usuario === "string" ? data.nombre_usuario.trim() : "";
-  if (!username || username.length > 120) return createJsonResponse({ success: false, message: "El nombre del cliente no es válido" });
+  if (!username || username.length > 120) return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "El nombre del cliente no es válido" });
   var token = typeof data.fcm_token === "string" ? data.fcm_token.trim() : "";
   if (token && !/^[A-Za-z0-9:_-]{1,4096}$/.test(token)) {
-    return createJsonResponse({ success: false, message: "El identificador de notificaciones no es válido" });
+    return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "El identificador de notificaciones no es válido" });
   }
-  var pricing = priceTransferOrder_(data.items);
-  if (!pricing) return createJsonResponse({ success: false, message: "Revisa los productos y las cantidades del pedido" });
-  if (data.expectedTotal !== pricing.amount) {
-    return createJsonResponse({ success: false, message: "El total cambió. Revisa los precios antes de confirmar." });
+  if (!Array.isArray(data.items) || data.items.length === 0 || data.items.length > 100) {
+    return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "Revisa los productos y las cantidades del pedido" });
   }
+  var fingerprint = "SHA256-" + sha256_(JSON.stringify([username, data.items.map(function(item) {
+    item = item || {};
+    return [item.productId, item.quantity, item.proteins, item.bases, item.vegetables];
+  })]));
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
@@ -140,22 +142,34 @@ function createOrder_(data) {
     var sheet = spreadsheet.getSheetByName("Hoja 1");
     if (!sheet) return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos" });
     if (sheet.getLastRow() >= 2) {
-      var existing = sheet.getRange(2, 1, sheet.getLastRow() - 1, 12).getValues();
+      var existing = sheet.getRange(2, 1, sheet.getLastRow() - 1, 13).getValues();
       for (var index = 0; index < existing.length; index++) {
         if (String(existing[index][0]).trim() === orderNumber) {
           var row = existing[index];
-          if (row[11] !== "transfer_whatsapp" || Number(row[4]) !== pricing.amount ||
-              row[2] !== pricing.products || row[6] !== username || Number(row[3]) !== pricing.quantity) {
+          var previous = { amount: Number(row[4]), products: String(row[2]), quantity: Number(row[3]) };
+          var legacyPrice = row[12] ? null : priceTransferOrder_(data.items);
+          var matches = row[12] ? row[12] === fingerprint : legacyPrice &&
+            previous.amount === data.expectedTotal && previous.products === legacyPrice.products && row[6] === username;
+          if (row[11] !== "transfer_whatsapp" || !matches) {
             return createJsonResponse({ success: false, message: "El número corresponde a otro pedido" });
           }
-          return transferOrderReceipt_(orderNumber, pricing);
+          return transferOrderReceipt_(orderNumber, previous);
         }
       }
+    }
+    if (!getTransferAccount_()) {
+      return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "La cuenta para transferencias aún no está configurada" });
+    }
+    var pricing = priceTransferOrder_(data.items);
+    if (!pricing) return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "Revisa los productos y las cantidades del pedido" });
+    if (data.expectedTotal !== pricing.amount) {
+      return createJsonResponse({ success: false, code: "PRICE_CHANGED", message: "El total cambió. Revisa los precios antes de confirmar.",
+        amount: pricing.amount, unitPrices: pricing.unitPrices });
     }
     sheet.appendRow([
       orderNumber, Utilities.formatDate(new Date(), spreadsheet.getSpreadsheetTimeZone(), "yyyy-MM-dd HH:mm:ss"),
       pricing.products, pricing.quantity, pricing.amount, (pricing.quantity * 5) + " minutos", sheetLiteral_(username),
-      "pending_review", token, "", "", "transfer_whatsapp"
+      "pending_review", token, "", "", "transfer_whatsapp", fingerprint
     ]);
     SpreadsheetApp.flush();
     return transferOrderReceipt_(orderNumber, pricing);
@@ -218,7 +232,7 @@ function doGet(e) {
     if (e.parameter.action === "webpayStatus") {
       return getWebpayStatus_(e.parameter.orderNumber);
     }
-    if (["validateAdminDevice", "listOrders", "listPayments"].indexOf(e.parameter.action) !== -1) {
+    if (["validateAdminDevice", "signInAdmin", "signOutAdmin", "listOrders", "listPayments"].indexOf(e.parameter.action) !== -1) {
       return createJsonResponse({ success: false, message: "Actualiza la app para acceder al panel de administración" });
     }
 
@@ -258,27 +272,8 @@ function doGet(e) {
       var storedOrderNumber = String(rows[index][0]).trim();
 
       if (storedOrderNumber === orderNumber.trim()) {
-        var storedStatus = String(rows[index][7]).trim();
-
-        if (storedStatus === "") {
-          storedStatus = "pending_review";
-        }
-
-        var webpayStatus = reconcileWebpayOrder_(storedOrderNumber, true);
-        var response = {
-          success: true,
-          orderNumber: storedOrderNumber,
-          status: storedStatus
-        };
-        var payment = getLatestPaymentsMap_()[storedOrderNumber];
-        response.paymentStatus = webpayStatus === "confirmed"
-          ? "confirmed" : (payment ? payment.paymentStatus : (webpayStatus || "pending"));
-        response.paymentMethod = payment ? payment.paymentMethod : (rows[index][11] === "transfer_whatsapp" ? "transfer" : "");
-        if (storedStatus === "rejected") {
-          response.rejectionReason = String(rows[index][9] || "").trim();
-          response.rejectionDetail = String(rows[index][10] || "").trim();
-        }
-        return createJsonResponse(response);
+        var webpayStatus = rows[index][11] === "transfer_whatsapp" ? null : reconcileWebpayOrder_(storedOrderNumber, true);
+        return createJsonResponse(customerOrderStatus_(rows[index], getLatestPaymentsMap_()[storedOrderNumber], webpayStatus));
       }
     }
 
@@ -296,6 +291,51 @@ function doGet(e) {
 }
 
 
+function listOrderStatuses_(orderNumbers) {
+  if (!Array.isArray(orderNumbers) || orderNumbers.length > 50 ||
+      !orderNumbers.every(function(number) { return typeof number === "string" && number.length > 0 && number.length <= 64; })) {
+    return createJsonResponse({ success: false, message: "La lista de pedidos no es válida" });
+  }
+  var requested = createSafeMap_();
+  orderNumbers.forEach(function(number) { requested[number] = true; });
+  var sheet = ordersSpreadsheet_().getSheetByName("Hoja 1");
+  if (!sheet) return createJsonResponse({ success: false, message: "No se encontró la hoja de pedidos" });
+  var lastRow = sheet.getLastRow();
+  var rows = lastRow >= 2 ? sheet.getRange(2, 1, lastRow - 1, 12).getValues() : [];
+  var matching = [];
+  for (var index = rows.length - 1; index >= 0; index--) {
+    var number = String(rows[index][0]).trim();
+    if (!requested[number]) continue;
+    matching.push(rows[index]);
+    delete requested[number];
+  }
+  var legacyNumbers = matching.filter(function(row) { return row[11] !== "transfer_whatsapp"; })
+    .map(function(row) { return String(row[0]).trim(); });
+  var webpay = legacyNumbers.length ? reconcileWebpayOrdersForRead_(legacyNumbers) : createSafeMap_();
+  var payments = matching.length ? getLatestPaymentsMap_() : createSafeMap_();
+  var updates = matching.map(function(row) {
+    var number = String(row[0]).trim();
+    return customerOrderStatus_(row, payments[number], webpay[number]);
+  });
+  return createJsonResponse({ success: true, orders: updates });
+}
+
+function customerOrderStatus_(row, payment, webpayStatus) {
+  var storedStatus = String(row[7] || "").trim() || "pending_review";
+  var response = {
+    success: true,
+    orderNumber: String(row[0]).trim(),
+    status: storedStatus,
+    paymentStatus: webpayStatus === "confirmed" ? "confirmed" : (payment ? payment.paymentStatus : (webpayStatus || "pending")),
+    paymentMethod: webpayStatus === "confirmed" ? "webpay" : (payment ? payment.paymentMethod : (row[11] === "transfer_whatsapp" ? "transfer" : ""))
+  };
+  if (storedStatus === "rejected") {
+    response.rejectionReason = String(row[9] || "").trim();
+    response.rejectionDetail = String(row[10] || "").trim();
+  }
+  return response;
+}
+
 function listOrders_() {
   var ordersSheet = ordersSpreadsheet_()
     .getSheetByName("Hoja 1");
@@ -311,10 +351,11 @@ function listOrders_() {
   var orders = [];
 
   if (ordersLastRow >= 2) {
-    var firstOrderRow = Math.max(2, ordersLastRow - 49);
-    var orderRows = ordersSheet
-      .getRange(firstOrderRow, 1, ordersLastRow - firstOrderRow + 1, 12)
-      .getValues();
+    var orderRows = ordersSheet.getRange(2, 1, ordersLastRow - 1, 12).getValues();
+    var recentStart = Math.max(0, orderRows.length - 50);
+    orderRows = orderRows.filter(function(row, index) {
+      return index >= recentStart || ["delivered", "rejected", "cancelled"].indexOf(String(row[7]).trim()) === -1;
+    });
     var timeZone = ordersSpreadsheet_().getSpreadsheetTimeZone();
     var listedOrderNumbers = [];
     for (var listedIndex = 0; listedIndex < orderRows.length; listedIndex++) {
@@ -362,6 +403,87 @@ function listOrders_() {
     success: true,
     orders: orders
   });
+}
+
+function sha256_(value) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, value));
+}
+
+function equalAdminValues_(expected, actual) {
+  if (expected.length !== actual.length) return false;
+  var difference = 0;
+  for (var index = 0; index < expected.length; index++) {
+    difference |= expected.charCodeAt(index) ^ actual.charCodeAt(index);
+  }
+  return difference === 0;
+}
+
+function signInAdmin_(data) {
+  if (typeof data.installationId !== "string" || !isAdminDeviceAuthorized_(data.installationId)) {
+    return createJsonResponse({ success: false, code: "DEVICE_NOT_AUTHORIZED", message: "Dispositivo no autorizado" });
+  }
+  var properties = PropertiesService.getScriptProperties();
+  var pin = properties.getProperty("ADMIN_PIN") || "";
+  if (!/^\d{8}$/.test(pin) || /^(\d)\1{7}$/.test(pin)) {
+    return createJsonResponse({ success: false, message: "Configura un PIN de administrador válido en el servidor" });
+  }
+  var supplied = typeof data.pin === "string" ? data.pin : "";
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    var now = Date.now();
+    var deviceKey = sha256_(data.installationId);
+    var attemptsKey = "admin_attempts_" + deviceKey;
+    var attempts = JSON.parse(properties.getProperty(attemptsKey) || "null");
+    if (!attempts || attempts.until <= now) attempts = { count: 0, until: now + 15 * 60 * 1000 };
+    if (attempts.count >= 5) {
+      return createJsonResponse({ success: false, message: "Demasiados intentos. Espera 15 minutos para volver a ingresar." });
+    }
+    if (!equalAdminValues_(pin, supplied)) {
+      attempts.count++;
+      properties.setProperty(attemptsKey, JSON.stringify(attempts));
+      return createJsonResponse({ success: false, message: "PIN incorrecto" });
+    }
+    var token = Utilities.getUuid() + Utilities.getUuid();
+    var expiresAt = now + 8 * 60 * 60 * 1000;
+    properties.setProperty("admin_session_" + deviceKey, JSON.stringify({
+      tokenHash: sha256_(token),
+      pinHash: sha256_(pin),
+      expiresAt: expiresAt
+    }));
+    properties.deleteProperty(attemptsKey);
+    return createJsonResponse({ success: true, sessionToken: token, expiresAt: expiresAt });
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
+function hasAdminSession_(data) {
+  if (typeof data.sessionToken !== "string" || data.sessionToken.length !== 72 ||
+      !isAdminDeviceAuthorized_(data.installationId)) return false;
+  var properties = PropertiesService.getScriptProperties();
+  var pin = properties.getProperty("ADMIN_PIN");
+  var session = JSON.parse(properties.getProperty("admin_session_" + sha256_(data.installationId)) || "null");
+  return Boolean(pin && session && session.expiresAt > Date.now() &&
+    equalAdminValues_(session.pinHash, sha256_(pin)) &&
+    equalAdminValues_(session.tokenHash, sha256_(data.sessionToken)));
+}
+
+function signOutAdmin_(data) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    if (hasAdminSession_(data)) {
+      PropertiesService.getScriptProperties().deleteProperty("admin_session_" + sha256_(data.installationId));
+    }
+    return createJsonResponse({ success: true });
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
+function adminSessionRequired_() {
+  return createJsonResponse({ success: false, code: "ADMIN_SESSION_REQUIRED", message: "La sesión terminó. Vuelve a ingresar al panel." });
 }
 
 function isAdminDeviceAuthorized_(installationId) {
@@ -486,8 +608,7 @@ function updateOrderStatus_(data) {
           }
         }
 
-        // Deliberadamente se escribe una única celda: H (estado). I (fcm_token) queda intacta.
-        ordersSheet.getRange(sheetRow, 8).setValue(newStatus);
+        saveOrderStatus_(ordersSheet, sheetRow, newStatus);
         return createJsonResponse({
           success: true,
           orderNumber: orderNumber,
@@ -564,10 +685,7 @@ function rejectOrder_(data) {
       if (rejectedWebpayStatus === "pending") {
         return createJsonResponse({ success: false, message: "El estado del pago Webpay aún no puede confirmarse" });
       }
-      // Solo H, J y K. La columna I (fcm_token) y PAYMENTS permanecen intactos.
-      ordersSheet.getRange(sheetRow, 8).setValue("rejected");
-      ordersSheet.getRange(sheetRow, 10).setValue(reason);
-      ordersSheet.getRange(sheetRow, 11).setValue(detail ? sheetLiteral_(detail) : "");
+      saveOrderStatus_(ordersSheet, sheetRow, "rejected", reason, detail);
       return createJsonResponse({
         success: true,
         orderNumber: orderNumber,
@@ -779,7 +897,7 @@ function confirmTransfer_(data) {
     }
     // Si falla la escritura del estado, el mismo abono permite reintentar sin crear otro pago.
     if (status !== "preparing") {
-      orders.getRange(orderIndex + 2, 8).setValue("preparing");
+      saveOrderStatus_(orders, orderIndex + 2, "preparing");
       SpreadsheetApp.flush();
     }
     return createJsonResponse({
@@ -794,6 +912,25 @@ function confirmTransfer_(data) {
   } finally {
     if (lock.hasLock()) lock.releaseLock();
   }
+}
+
+function saveOrderStatus_(sheet, row, status, reason, detail) {
+  var range = sheet.getRange(row, 8, 1, 7);
+  var values = range.getValues()[0];
+  values[0] = status;
+  if (reason !== undefined) {
+    values[2] = reason;
+    values[3] = detail;
+  }
+  if (values[1]) {
+    var queue = JSON.parse(values[6] || "[]");
+    queue.push({ id: Utilities.getUuid(), status: status, attempts: 0, retryAt: 0 });
+    values[6] = JSON.stringify(queue);
+  }
+  // La escritura del estado y el aviso pendiente son una sola operación.
+  if (values[3]) values[3] = sheetLiteral_(String(values[3]));
+  range.setValues([values.map(function(value) { return value == null ? "" : value; })]);
+  SpreadsheetApp.flush();
 }
 
 function hasConfirmedPayment_(paymentsSheet, orderNumber) {
@@ -854,6 +991,7 @@ function listPayments_() {
     return createJsonResponse({ success: false, message: "No se encontró la hoja de pagos" });
   }
   var payments = [];
+  var todayTotals = { count: 0, amount: 0, cash: 0, transfer: 0, webpay: 0 };
   if (sheet.getLastRow() >= 2) {
     var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues();
     var timeZone = spreadsheet.getSpreadsheetTimeZone();
@@ -862,6 +1000,16 @@ function listPayments_() {
     for (var index = 0; index < rows.length; index++) {
       var paymentStatus = String(rows[index][5]).trim();
       if (["reported", "confirmed"].indexOf(paymentStatus) === -1) continue;
+      var date = rows[index][2] instanceof Date
+        ? Utilities.formatDate(rows[index][2], timeZone, "yyyy-MM-dd HH:mm:ss") : String(rows[index][2]);
+      var isToday = date.indexOf(today) === 0;
+      var method = String(rows[index][3]).trim();
+      var amount = Number(rows[index][4]) || 0;
+      if (isToday && paymentStatus === "confirmed") {
+        todayTotals.count++;
+        todayTotals.amount += amount;
+        if (["cash", "transfer", "webpay"].indexOf(method) !== -1) todayTotals[method] += amount;
+      }
       eligibleRows.push({ values: rows[index], index: index, timestamp: paymentTimestampValue_(rows[index][2]) });
     }
     eligibleRows.sort(function(left, right) {
@@ -882,7 +1030,7 @@ function listPayments_() {
       });
     }
   }
-  return createJsonResponse({ success: true, payments: payments });
+  return createJsonResponse({ success: true, payments: payments, todayTotals: todayTotals });
 }
 
 

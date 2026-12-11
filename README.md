@@ -28,9 +28,9 @@ Antes de publicar la nueva versión de Apps Script:
    `ORDERS_SPREADSHEET_ID` con el ID de la hoja de ese entorno, el texto entre
    `/d/` y `/edit` en la URL de Google Sheets. Para pruebas, usa el ID de la
    hoja de prueba.
-2. En **Hoja 1**, reserva la columna L con el encabezado `checkout_flow`.
-   En **PAYMENTS**, reserva la H con el encabezado `bank_reference`.
-   Conserva las columnas y filas existentes.
+2. En **Hoja 1**, reserva L para checkout_flow, M para checkout_fingerprint y
+   N para pending_notifications. En **PAYMENTS**, reserva H para bank_reference.
+   Conserva las filas existentes y deja M y N vacías en los pedidos anteriores.
 3. Prueba con una hoja e implementación separadas y datos de prueba. Para dirigir
    Android Studio al servicio de prueba, agrega `armaTestAppsScriptUrl` con su URL
    `/exec` en tu `gradle.properties` local de usuario. Solo afecta a compilaciones
@@ -53,6 +53,21 @@ Pruebas** en el teléfono y sin notificaciones de Firebase. Compila para el
 emulador con la misma URL de prueba y sin la primera propiedad para conservar
 su autorización en `ADMIN_DEVICES`. Para verificar ambos APK, actualiza primero
 la implementación de prueba con el `Code.gs` del mismo commit.
+
+### Acceso al panel y avisos
+
+En Apps Script agrega la propiedad `ADMIN_PIN` con un PIN aleatorio de ocho
+dígitos para ese entorno. En la hoja `ADMIN_DEVICES` deben seguir activos los
+dispositivos autorizados. Una sesión dura ocho horas y cambiar el PIN cierra
+las sesiones existentes. Actualiza también la app del administrador cuando
+publiques esta versión del backend.
+
+Para habilitar los avisos push, agrega `OrderStatusNotificationTrigger.gs` y
+`FirebaseMessagingAuth.gs` al mismo proyecto de Apps Script. Configura
+`FIREBASE_SERVICE_ACCOUNT` para el proyecto Firebase de la app y ejecuta
+`installOrderNotificationDispatcher` una vez desde el editor. El activador
+revisa los avisos pendientes cada minuto. Usa una configuración separada para
+los avisos de prueba y de producción.
 
 ## Webpay Plus (integración histórica)
 

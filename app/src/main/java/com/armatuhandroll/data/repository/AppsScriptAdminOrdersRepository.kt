@@ -1,5 +1,6 @@
 package com.armatuhandroll.data.repository
 
+import com.armatuhandroll.domain.model.AdminCashSummary
 import com.armatuhandroll.domain.model.AdminOrder
 import com.armatuhandroll.domain.model.AdminPayment
 import com.armatuhandroll.domain.model.OrderStatus
@@ -7,6 +8,8 @@ import com.armatuhandroll.domain.model.PaymentMethod
 import com.armatuhandroll.domain.model.RejectionReason
 import com.armatuhandroll.domain.repository.AdminOrdersRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -16,26 +19,75 @@ internal class AppsScriptAdminOrdersRepository(
     private val endpointUrl: String,
     private val installationId: String
 ) : AdminOrdersRepository {
-    override suspend fun getOrders(): Result<List<AdminOrder>> = withContext(Dispatchers.IO) {
-        postListRequest("listOrders").mapCatching { payload ->
-            val orders = payload.getJSONArray("orders")
-            buildList {
-                for (index in 0 until orders.length()) {
-                    val order = orders.getJSONObject(index)
-                    if (order.optString("orderNumber").isNotBlank()) add(order.toAdminOrder())
+    private val session = MutableStateFlow<String?>(null)
+    val sessionState = session.asStateFlow()
+
+
+    suspend fun signIn(pin: String): Result<Unit> = execute("signInAdmin", JSONObject().put("pin", pin), null)
+        .mapCatching { payload ->
+            session.value = payload.getString("sessionToken")
+        }
+
+    suspend fun signOut() {
+        val token = session.value
+        session.value = null
+        if (token != null) execute("signOutAdmin", JSONObject(), token)
+    }
+
+    override suspend fun getOrders(): Result<List<AdminOrder>> = execute("listOrders").mapCatching { payload ->
+        val orders = payload.getJSONArray("orders")
+        List(orders.length()) { orders.getJSONObject(it).toAdminOrder() }
+    }
+
+    override suspend fun getCashSummary(): Result<AdminCashSummary> = execute("listPayments").mapCatching { payload ->
+        val payments = payload.getJSONArray("payments")
+        val totals = payload.getJSONObject("todayTotals")
+        val recent = buildList {
+            for (index in 0 until payments.length()) {
+                val payment = payments.getJSONObject(index)
+                if (payment.getString("paymentStatus") == "confirmed" && payment.optBoolean("isToday")) {
+                    runCatching { payment.toAdminPayment() }.getOrNull()?.let(::add)
                 }
             }
         }
+        AdminCashSummary(totals.getLong("amount"), totals.getLong("cash"), totals.getLong("transfer"),
+            totals.getLong("webpay"), totals.getInt("count"), recent)
     }
 
-    override suspend fun updateOrderStatus(
+    override suspend fun updateOrderStatus(orderNumber: String, newStatus: OrderStatus): Result<OrderStatus> {
+        if (newStatus !in ADMINISTRATIVE_STATUSES) {
+            return Result.failure(IllegalArgumentException("Estado administrativo no permitido"))
+        }
+        return execute("updateOrderStatus", JSONObject().put("orderNumber", orderNumber)
+            .put("newStatus", newStatus.storageValue)).mapCatching { mapStatus(it.getString("status")) }
+    }
+
+    override suspend fun rejectOrder(orderNumber: String, reason: RejectionReason, detail: String): Result<OrderStatus> =
+        execute("rejectOrder", JSONObject().put("orderNumber", orderNumber).put("reason", reason.storageValue)
+            .put("detail", detail.trim())).mapCatching { mapStatus(it.getString("status")) }
+
+    override suspend fun registerPayment(orderNumber: String, paymentMethod: PaymentMethod): Result<AdminPayment> =
+        execute("registerPayment", JSONObject().put("orderNumber", orderNumber)
+            .put("paymentMethod", paymentMethod.storageValue)).mapCatching { it.getJSONObject("payment").toAdminPayment() }
+
+    override suspend fun confirmTransfer(
         orderNumber: String,
-        newStatus: OrderStatus
-    ): Result<OrderStatus> = withContext(Dispatchers.IO) {
+        proofReceived: Boolean,
+        receivedAmount: Int,
+        bankReference: String
+    ): Result<AdminPayment> = execute("verifyTransferAndPrepare", JSONObject().put("orderNumber", orderNumber)
+        .put("proofReceived", proofReceived).put("receivedAmount", receivedAmount).put("bankReference", bankReference))
+        .mapCatching { payload ->
+            check(payload.getString("status") == OrderStatus.PREPARING.storageValue) { "No se pudo iniciar la preparación" }
+            payload.getJSONObject("payment").toAdminPayment()
+        }
+
+    private suspend fun execute(
+        action: String,
+        request: JSONObject = JSONObject(),
+        token: String? = session.value
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
-            require(newStatus in ADMINISTRATIVE_STATUSES) {
-                "Estado administrativo no permitido"
-            }
             val connection = URL(endpointUrl).openConnection() as HttpURLConnection
             try {
                 connection.requestMethod = "POST"
@@ -44,138 +96,20 @@ internal class AppsScriptAdminOrdersRepository(
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 connection.connectTimeout = TIMEOUT_MILLIS
                 connection.readTimeout = TIMEOUT_MILLIS
-                val request = JSONObject()
-                    .put("action", "updateOrderStatus")
-                    .put("orderNumber", orderNumber)
-                    .put("newStatus", newStatus.storageValue)
-                    .put("installationId", installationId)
+                request.put("action", action).put("installationId", installationId)
+                if (token != null) request.put("sessionToken", token)
                 connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-
-                check(connection.responseCode in 200..299) {
-                    "Error actualizando pedido. HTTP ${connection.responseCode}"
+                check(connection.responseCode in 200..299) { "Error de conexión. HTTP ${connection.responseCode}" }
+                val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                if (payload.optString("code") == "ADMIN_SESSION_REQUIRED") session.compareAndSet(token, null)
+                if (!payload.optBoolean("success")) {
+                    throw AdminRequestException(payload.optString("code"), payload.optString("message", "La solicitud falló"))
                 }
-                val response = connection.inputStream.bufferedReader().use { it.readText() }
-                val payload = JSONObject(response)
-                check(payload.optBoolean("success")) {
-                    payload.optString("message", "No fue posible actualizar el pedido")
-                }
-                mapStatus(payload.getString("status"))
+                payload
             } finally {
                 connection.disconnect()
             }
         }
-    }
-
-    override suspend fun getPayments(): Result<List<AdminPayment>> = withContext(Dispatchers.IO) {
-        postListRequest("listPayments").mapCatching { payload ->
-            val payments = payload.getJSONArray("payments")
-            buildList {
-                for (index in 0 until payments.length()) add(payments.getJSONObject(index).toAdminPayment())
-            }
-        }
-    }
-
-    override suspend fun rejectOrder(
-        orderNumber: String,
-        reason: RejectionReason,
-        detail: String
-    ): Result<OrderStatus> = withContext(Dispatchers.IO) {
-        runCatching {
-            val trimmedDetail = detail.trim()
-            require(reason != RejectionReason.OTHER || trimmedDetail.length in 3..120) {
-                "El detalle debe tener entre 3 y 120 caracteres"
-            }
-            val connection = URL(endpointUrl).openConnection() as HttpURLConnection
-            try {
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                connection.connectTimeout = TIMEOUT_MILLIS
-                connection.readTimeout = TIMEOUT_MILLIS
-                val request = JSONObject().put("action", "rejectOrder")
-                    .put("orderNumber", orderNumber).put("reason", reason.storageValue)
-                    .put("detail", trimmedDetail).put("installationId", installationId)
-                connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-                check(connection.responseCode in 200..299) { "Error rechazando pedido. HTTP ${connection.responseCode}" }
-                val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                check(payload.optBoolean("success")) {
-                    payload.optString("message", "No fue posible rechazar el pedido")
-                }
-                mapStatus(payload.getString("status"))
-            } finally { connection.disconnect() }
-        }
-    }
-
-    override suspend fun registerPayment(
-        orderNumber: String,
-        paymentMethod: PaymentMethod
-    ): Result<AdminPayment> = withContext(Dispatchers.IO) {
-        runCatching {
-            val connection = URL(endpointUrl).openConnection() as HttpURLConnection
-            try {
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                connection.connectTimeout = TIMEOUT_MILLIS
-                connection.readTimeout = TIMEOUT_MILLIS
-                val request = JSONObject().put("action", "registerPayment")
-                    .put("orderNumber", orderNumber).put("paymentMethod", paymentMethod.storageValue)
-                    .put("installationId", installationId)
-                connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-                check(connection.responseCode in 200..299) { "Error registrando pago. HTTP ${connection.responseCode}" }
-                val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                check(payload.optBoolean("success")) { payload.optString("message", "No fue posible registrar el pago") }
-                payload.getJSONObject("payment").toAdminPayment()
-            } finally { connection.disconnect() }
-        }
-    }
-
-    override suspend fun confirmTransfer(
-        orderNumber: String,
-        proofReceived: Boolean,
-        receivedAmount: Int,
-        bankReference: String
-    ): Result<AdminPayment> = withContext(Dispatchers.IO) {
-        runCatching {
-            val connection = URL(endpointUrl).openConnection() as HttpURLConnection
-            try {
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                connection.connectTimeout = TIMEOUT_MILLIS
-                connection.readTimeout = TIMEOUT_MILLIS
-                val request = JSONObject().put("action", "verifyTransferAndPrepare")
-                    .put("orderNumber", orderNumber)
-                    .put("installationId", installationId)
-                    .put("proofReceived", proofReceived)
-                    .put("receivedAmount", receivedAmount)
-                    .put("bankReference", bankReference)
-                connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-                check(connection.responseCode in 200..299) { "Error confirmando transferencia. HTTP ${connection.responseCode}" }
-                val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                check(payload.optBoolean("success")) { payload.optString("message", "No fue posible confirmar la transferencia") }
-                check(payload.optString("status") == OrderStatus.PREPARING.storageValue) { "No se pudo iniciar la preparación" }
-                payload.getJSONObject("payment").toAdminPayment()
-            } finally { connection.disconnect() }
-        }
-    }
-
-    private fun postListRequest(action: String): Result<JSONObject> = runCatching {
-        val connection = URL(endpointUrl).openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "POST"
-            connection.doOutput = true
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            connection.connectTimeout = TIMEOUT_MILLIS
-            connection.readTimeout = TIMEOUT_MILLIS
-            val request = JSONObject().put("action", action).put("installationId", installationId)
-            connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-            check(connection.responseCode in 200..299)
-            val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            check(payload.optBoolean("success")) { payload.optString("message") }
-            payload
-        } finally { connection.disconnect() }
     }
 
     private fun JSONObject.toAdminPayment() = AdminPayment(
@@ -221,3 +155,5 @@ internal class AppsScriptAdminOrdersRepository(
         )
     }
 }
+
+internal class AdminRequestException(val code: String, message: String) : IllegalStateException(message)
