@@ -32,21 +32,20 @@ import com.armatuhandroll.ui.components.IngredientGlassCard
 import com.armatuhandroll.ui.components.PrimaryActionButton
 import com.armatuhandroll.ui.components.SecondaryActionButton
 import com.armatuhandroll.ui.theme.CreamText
-import com.armatuhandroll.domain.repository.AdminDeviceAuthorizationRepository
+import com.armatuhandroll.data.repository.AdminRequestException
 import kotlinx.coroutines.launch
 
 private const val MAX_PIN_LENGTH = 8
 
 @Composable
 internal fun AdminLoginScreen(
-    validator: AdminAccessValidator,
     installationId: String,
-    authorizationRepository: AdminDeviceAuthorizationRepository,
+    signIn: suspend (String) -> Result<Unit>,
     onAccessGranted: () -> Unit,
     onCancel: () -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
-    var showAccessError by remember { mutableStateOf(false) }
+    var loginError by remember { mutableStateOf<String?>(null) }
     var authorizationState by remember { mutableStateOf<AuthorizationState>(AuthorizationState.Idle) }
     val coroutineScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
@@ -56,19 +55,23 @@ internal fun AdminLoginScreen(
         if (isValidating) return
         authorizationState = AuthorizationState.Validating
         coroutineScope.launch {
-            authorizationRepository.isAuthorized(installationId)
-                .onSuccess { authorized ->
-                    if (authorized) {
-                        pin = ""
-                        authorizationState = AuthorizationState.Idle
-                        onAccessGranted()
+            signIn(pin).onSuccess {
+                pin = ""
+                authorizationState = AuthorizationState.Idle
+                onAccessGranted()
+            }.onFailure { error ->
+                if (error is AdminRequestException) {
+                    pin = ""
+                    authorizationState = if (error.code == "DEVICE_NOT_AUTHORIZED") {
+                        AuthorizationState.Unauthorized
                     } else {
-                        authorizationState = AuthorizationState.Unauthorized
+                        loginError = error.message
+                        AuthorizationState.Idle
                     }
-                }
-                .onFailure {
+                } else {
                     authorizationState = AuthorizationState.ConnectionError
                 }
+            }
         }
     }
 
@@ -107,7 +110,7 @@ internal fun AdminLoginScreen(
                         value = pin,
                         onValueChange = { value ->
                             pin = value.filter(Char::isDigit).take(MAX_PIN_LENGTH)
-                            showAccessError = false
+                            loginError = null
                             authorizationState = AuthorizationState.Idle
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -115,11 +118,10 @@ internal fun AdminLoginScreen(
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        isError = showAccessError,
+                        isError = loginError != null,
+                        enabled = !isValidating,
                         supportingText = {
-                            if (showAccessError) {
-                                Text("Acceso no autorizado")
-                            }
+                            loginError?.let { Text(it) }
                         },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = CreamText,
@@ -172,16 +174,8 @@ internal fun AdminLoginScreen(
                     }
                     PrimaryActionButton(
                         text = if (isValidating) "Validando dispositivo..." else "Ingresar",
-                        onClick = {
-                            if (validator.validate(pin)) {
-                                validateDevice()
-                            } else {
-                                pin = ""
-                                showAccessError = true
-                                authorizationState = AuthorizationState.Idle
-                            }
-                        },
-                        enabled = pin.isNotEmpty() && !isValidating,
+                        onClick = { validateDevice() },
+                        enabled = pin.length == MAX_PIN_LENGTH && !isValidating,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 20.dp)

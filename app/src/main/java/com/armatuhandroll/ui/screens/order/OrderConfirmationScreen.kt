@@ -25,6 +25,7 @@ internal fun OrderConfirmationScreen(
     totalProducts: Int,
     orderNumber: String,
     username: String,
+    hasPendingSubmission: Boolean,
     submitOrder: suspend () -> Result<Unit>,
     onOrderSaved: () -> Unit
 ) {
@@ -32,7 +33,7 @@ internal fun OrderConfirmationScreen(
     val scope = rememberCoroutineScope()
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    BackHandler(enabled = isSubmitting) {}
+    BackHandler(enabled = isSubmitting || hasPendingSubmission) {}
 
     AppBackground {
         Scaffold(
@@ -97,6 +98,9 @@ internal fun OrderConfirmationScreen(
                     )
                 }
                     Spacer(modifier = Modifier.weight(1f))
+                    if (hasPendingSubmission && !isSubmitting) {
+                        Text("Reintenta para recuperar este mismo pedido.", color = Color.White)
+                    }
                     errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Button(
                     onClick = {

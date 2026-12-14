@@ -4,6 +4,7 @@ import android.content.Context
 import com.armatuhandroll.domain.cart.CartStorage
 import com.armatuhandroll.domain.model.CartItem
 import com.armatuhandroll.domain.model.IngredientCustomization
+import com.armatuhandroll.domain.model.OrderRequest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +40,36 @@ internal class SharedPreferencesCartStorage(
             val jsonItems = JSONArray()
             items.forEach { jsonItems.put(it.toJson()) }
             preferences.edit().putString(cartKey, jsonItems.toString()).apply()
+        }
+    }
+
+    fun pendingOrder(): OrderRequest? {
+        val value = preferences.getString(PENDING_TRANSFER, null) ?: return null
+        val json = JSONObject(value)
+        val items = json.getJSONArray("items")
+        return OrderRequest(
+            json.getString("number"), List(items.length()) { requireNotNull(items.getJSONObject(it).toCartItem()) },
+            json.getInt("total"), json.getString("username"), json.optString("token").ifBlank { null }
+        )
+    }
+
+    fun savePendingOrder(order: OrderRequest) {
+        val items = JSONArray()
+        order.items.forEach { items.put(it.toJson()) }
+        val json = JSONObject().put("number", order.orderNumber).put("total", order.expectedTotal)
+            .put("username", order.username).put("token", order.fcmToken.orEmpty()).put("items", items)
+        check(preferences.edit().putString(PENDING_TRANSFER, json.toString()).commit()) { "No se pudo guardar el pedido en el teléfono." }
+    }
+
+    fun discardPendingOrder() {
+        check(preferences.edit().remove(PENDING_TRANSFER).commit()) { "No se pudo actualizar el pedido en el teléfono." }
+    }
+
+    fun finishPendingOrder(remaining: List<CartItem>) {
+        val items = JSONArray()
+        remaining.forEach { items.put(it.toJson()) }
+        check(preferences.edit().putString(cartKey, items.toString()).remove(PENDING_TRANSFER).commit()) {
+            "No se pudo terminar de guardar el pedido en el teléfono."
         }
     }
 
@@ -102,6 +133,7 @@ internal class SharedPreferencesCartStorage(
     private companion object {
         const val DEFAULT_PREFERENCES_NAME = "arma_tu_handroll_preferences"
         const val DEFAULT_CART_KEY = "cart_items"
+        const val PENDING_TRANSFER = "pending_transfer"
         const val PRODUCT_ID_KEY = "productId"
         const val NAME_KEY = "name"
         const val UNIT_PRICE_KEY = "unitPrice"

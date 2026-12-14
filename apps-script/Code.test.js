@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const { createHash, randomUUID } = require("node:crypto");
 
 class FakeSheet {
   constructor(rows) {
@@ -25,6 +26,15 @@ class FakeSheet {
       setValue: (value) => {
         while (this.rows.length < row) this.rows.push([]);
         this.rows[row - 1][column - 1] = this.parseCell(value);
+        this.writes += 1;
+      },
+      setValues: (values) => {
+        for (let r = 0; r < values.length; r++) {
+          while (this.rows.length < row + r) this.rows.push([]);
+          for (let c = 0; c < values[r].length; c++) {
+            this.rows[row + r - 1][column + c - 1] = this.parseCell(values[r][c]);
+          }
+        }
         this.writes += 1;
       },
       setNote: (value) => {
@@ -78,7 +88,8 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   const lockStats = { waits: 0, releases: 0, held: false };
   const scriptProperties = {
     ORDERS_SPREADSHEET_ID: "orders-sheet-test",
-    WEBPAY_CALLBACK_SECRET: "callback-secret"
+    WEBPAY_CALLBACK_SECRET: "callback-secret",
+    ADMIN_PIN: "31572946"
   };
   const sandbox = {
     console,
@@ -91,7 +102,13 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
       },
       flush: () => {}
     },
-    Utilities: { formatDate: () => "2026-09-08 00:00:00", getUuid: () => "uuid" },
+    Utilities: {
+      formatDate: (_date, _zone, pattern) => pattern === "yyyy-MM-dd" ? "2026-09-08" : "2026-09-08 00:00:00",
+      getUuid: () => randomUUID(),
+      DigestAlgorithm: { SHA_256: "sha256" },
+      computeDigest: (algorithm, value) => createHash(algorithm).update(value).digest(),
+      base64EncodeWebSafe: (value) => value.toString("base64url")
+    },
     LockService: {
       getScriptLock: () => ({
         waitLock: () => {
@@ -107,7 +124,9 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
     },
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperty: (name) => scriptProperties[name] || null
+        getProperty: (name) => scriptProperties[name] || null,
+        setProperty: (name, value) => { scriptProperties[name] = value; },
+        deleteProperty: (name) => { delete scriptProperties[name]; }
       })
     },
     HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; } }) },
@@ -118,8 +137,9 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(`${__dirname}/Code.gs`, "utf8"), sandbox);
+  vm.runInContext(fs.readFileSync(__dirname + "/OrderStatusNotificationTrigger.gs", "utf8"), sandbox);
   sandbox.getWebpayConfig_ = () => ({ commerceCode: "commerce", apiKey: "secret" });
-  return { sandbox, orders, transactions, payments, lockStats, scriptProperties };
+  return { sandbox, orders, transactions, payments, adminDevices, lockStats, scriptProperties };
 }
 
 const tests = [];
@@ -503,16 +523,16 @@ test("remote terminal state replaces cached pending state in the same poll", () 
   assert.deepEqual(statuses(state), ["failed", "failed"]);
 });
 
-test("admin list repairs confirmed transactions outside its visual 50-order window", () => {
+test("admin list repairs confirmed transactions for active orders older than the recent window", () => {
   const state = harness({ transactionStatus: "confirmed", missingPayment: true,
     createdAt: "2026-08-01 10:00:00" });
   const orders = state.sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Hoja 1");
   for (let index = 2; index <= 61; index++) {
-    orders.appendRow([`ORDER-${index}`, "now", "items", 1, 1000, "", "name", "pending_review"]);
+    orders.appendRow([`ORDER-${index}`, "now", "items", 1, 1000, "", "name", "delivered"]);
   }
   const response = postTransfer(state, { action: "listOrders", installationId: "ADMIN" });
-  assert.equal(response.orders.length, 50);
-  assert.equal(response.orders.some((order) => order.orderNumber === "ORDER-1"), false);
+  assert.equal(response.orders.length, 51);
+  assert.equal(response.orders.find((order) => order.orderNumber === "ORDER-1").paymentStatus, "confirmed");
   assert.equal(state.payments.rows.find((row) => row[0] === "PAY-1")[5], "confirmed");
 });
 
@@ -842,8 +862,18 @@ function transferHarness() {
   return state;
 }
 
-function postTransfer(state, payload) {
+function postRaw(state, payload) {
   return JSON.parse(state.sandbox.doPost({ postData: { contents: JSON.stringify(payload) } }).text);
+}
+
+function postTransfer(state, payload) {
+  if (payload.installationId === "ADMIN" && payload.sessionToken === undefined) {
+    state.adminSession ||= postRaw(state, {
+      action: "signInAdmin", installationId: "ADMIN", pin: state.scriptProperties.ADMIN_PIN
+    }).sessionToken;
+    payload = { ...payload, sessionToken: state.adminSession };
+  }
+  return postRaw(state, payload);
 }
 
 function createTransferOrder(state, orderNumber = "PED-12345", overrides = {}) {
@@ -944,7 +974,7 @@ test("a retry after a partial write completes preparation with the recorded paym
   state.orders.getRange = (...args) => {
     const range = getRange(...args);
     if (args[0] === 3 && args[1] === 8) {
-      range.setValue = () => { throw new Error("Failed to persist order status"); };
+      range.setValues = () => { throw new Error("Failed to persist order status"); };
     }
     return range;
   };
@@ -982,8 +1012,8 @@ test("admin lists require an active device and cannot be read through GET", () =
     assert.equal(state.payments.reads, 0);
     assert.equal(state.transactions.reads, 0);
   }
-  assert.equal(postTransfer(state, { action: "validateAdminDevice", installationId: "ADMIN" }).authorized, true);
-  assert.equal(postTransfer(state, { action: "validateAdminDevice", installationId: "INACTIVE" }).authorized, false);
+  assert.equal(postRaw(state, { action: "signInAdmin", installationId: "INACTIVE", pin: state.scriptProperties.ADMIN_PIN }).code, "DEVICE_NOT_AUTHORIZED");
+  assert.equal(postRaw(state, { action: "listOrders", installationId: "ADMIN" }).code, "ADMIN_SESSION_REQUIRED");
   assert.equal(postTransfer(state, { action: "listOrders", installationId: "ADMIN" }).orders.length, 1);
   assert.equal(postTransfer(state, { action: "listPayments", installationId: "ADMIN" }).payments.length, 1);
 });
@@ -1049,6 +1079,97 @@ test("a structured order proceeds from transfer review through delivery", () => 
   assert.equal(status().status, "delivered");
   assert.equal(status().paymentStatus, "confirmed");
   assert.equal(status().paymentMethod, "transfer");
+});
+
+test("admin sessions require the real PIN and stop working after logout, revocation or expiry", () => {
+  const state = transferHarness();
+  const signIn = () => postRaw(state, { action: "signInAdmin", installationId: "ADMIN", pin: state.scriptProperties.ADMIN_PIN });
+  const access = (sessionToken, action = "listOrders") => postRaw(state, { action, installationId: "ADMIN", sessionToken });
+  assert.equal(access(undefined, "verifyTransferAndPrepare").code, "ADMIN_SESSION_REQUIRED");
+  assert.equal(postRaw(state, { action: "signInAdmin", installationId: "ADMIN", pin: "11111111" }).success, false);
+  const session = signIn();
+  assert.equal(session.success, true);
+  assert.equal(access(session.sessionToken).success, true);
+  assert.equal(access(session.sessionToken, "signOutAdmin").success, true);
+  assert.equal(access(session.sessionToken).success, false);
+  const second = signIn();
+  state.adminDevices.rows[1][2] = false;
+  assert.equal(access(second.sessionToken).success, false);
+  state.adminDevices.rows[1][2] = true;
+  const key = Object.keys(state.scriptProperties).find(key => key.startsWith("admin_session_"));
+  const expired = JSON.parse(state.scriptProperties[key]);
+  expired.expiresAt = 1;
+  state.scriptProperties[key] = JSON.stringify(expired);
+  assert.equal(access(second.sessionToken).success, false);
+});
+
+test("active orders survive the recent history limit", () => {
+  const state = transferHarness();
+  createTransferOrder(state, "PED-EARLY");
+  for (let i = 0; i < 51; i++) {
+    state.orders.appendRow(["HIST-" + i, "now", "Handroll", 1, 3500, "", "Cliente de prueba", "delivered"]);
+  }
+  const response = postTransfer(state, { action: "listOrders", installationId: "ADMIN" });
+  assert.equal(response.orders.find(order => order.orderNumber === "PED-EARLY").status, "pending_review");
+  assert.equal(response.orders.filter(order => order.status === "delivered").length, 50);
+});
+
+test("a retried transfer survives a price change while unsubmitted carts require a new confirmation", () => {
+  const state = transferHarness();
+  assert.equal(createTransferOrder(state).amount, 3500);
+  state.sandbox.TRANSFER_CATALOG_[1].price = 4500;
+  assert.equal(createTransferOrder(state).amount, 3500);
+  const newNumber = "PED-22222";
+  const quote = createTransferOrder(state, newNumber);
+  assert.deepEqual(quote.unitPrices, [4500]);
+  assert.equal(quote.code, "PRICE_CHANGED");
+  assert.equal(state.orders.appendedRows.length, 1);
+  assert.equal(createTransferOrder(state, newNumber, { expectedTotal: 4500 }).amount, 4500);
+  assert.equal(state.orders.appendedRows.length, 2);
+});
+
+test("transfer accepted, ready and delivered statuses send queued notifications with retry", () => {
+  const state = transferHarness();
+  assert.equal(createTransferOrder(state, "PED-12345", { fcm_token: "MOCK-FCM" }).success, true);
+  assert.equal(verifyTransfer(state).status, "preparing");
+  const sent = [];
+  let connected = false;
+  state.sandbox.sendOrderStatusNotification_ = (number, status, token) => {
+    if (!connected) throw new Error("Unavailable in test");
+    sent.push([number, status, token]);
+  };
+  state.sandbox.dispatchOrderNotifications();
+  assert.equal(sent.length, 0);
+  const queue = JSON.parse(state.orders.rows[2][13]);
+  assert.equal(queue[0].attempts, 1);
+  queue[0].retryAt = 0;
+  state.orders.rows[2][13] = JSON.stringify(queue);
+  connected = true;
+  for (const newStatus of ["ready_for_pickup", "delivered"]) {
+    assert.equal(postTransfer(state, {
+      action: "updateOrderStatus", orderNumber: "PED-12345", installationId: "ADMIN", newStatus
+    }).success, true);
+  }
+  for (let tick = 0; tick < 4; tick++) state.sandbox.dispatchOrderNotifications();
+  assert.deepEqual(sent.map(item => item[1]), ["preparing", "ready_for_pickup", "delivered"]);
+  assert.equal(state.orders.rows[2][13], "");
+  const response = postRaw(state, { action: "listOrderStatuses", orderNumbers: ["PED-12345", "PED-XXXXX"] });
+  assert.equal(response.orders.length, 1);
+  assert.equal(response.orders[0].status, "delivered");
+  assert.equal(response.orders[0].paymentStatus, "confirmed");
+  assert.equal(response.orders[0].paymentMethod, "transfer");
+});
+
+test("cash counts all confirmed payments today independently of the history limit", () => {
+  const state = transferHarness();
+  for (let i = 0; i < 101; i++) {
+    state.payments.appendRow(["PAY-" + i, "PED-" + i, "2026-09-08 00:00:00", "transfer", 4500, "confirmed", ""]);
+  }
+  state.payments.appendRow(["YESTERDAY", "ORDER-1", "2026-09-07", "transfer", 4500, "confirmed", ""]);
+  state.payments.appendRow(["REPORTED", "ORDER-1", "2026-09-08 00:00:00", "transfer", 1000, "reported", ""]);
+  const result = postTransfer(state, { action: "listPayments", installationId: "ADMIN" });
+  assert.equal(result.payments.length, 100);
+  assert.deepEqual(result.todayTotals, { count: 101, amount: 454500, cash: 0, transfer: 454500, webpay: 0 });
 });
 
 let passed = 0;

@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,8 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.armatuhandroll.core.util.formatPrice
-import com.armatuhandroll.domain.model.AdminPayment
-import com.armatuhandroll.domain.model.PaymentMethod
+import com.armatuhandroll.domain.model.AdminCashSummary
 import com.armatuhandroll.domain.repository.AdminOrdersRepository
 import com.armatuhandroll.ui.AppBackground
 import com.armatuhandroll.ui.components.IngredientGlassCard
@@ -31,12 +31,14 @@ import com.armatuhandroll.ui.theme.CreamText
 
 @Composable
 internal fun AdminCashScreen(ordersRepository: AdminOrdersRepository, onBack: () -> Unit) {
-    var payments by remember { mutableStateOf<List<AdminPayment>>(emptyList()) }
-    LaunchedEffect(ordersRepository) { ordersRepository.getPayments().onSuccess { payments = it } }
-    val todayPayments = payments.filter { it.paymentStatus == "confirmed" && it.isToday }
-    val cash = todayPayments.filter { it.paymentMethod == PaymentMethod.CASH }.sumOf { it.amount }
-    val transfers = todayPayments.filter { it.paymentMethod == PaymentMethod.TRANSFER }.sumOf { it.amount }
-    val webpay = todayPayments.filter { it.paymentMethod == PaymentMethod.WEBPAY }.sumOf { it.amount }
+    var result by remember { mutableStateOf<Result<AdminCashSummary>?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(ordersRepository, reload) {
+        result = null
+        result = ordersRepository.getCashSummary()
+    }
+    val summary = result?.getOrNull()
+    val failure = result?.exceptionOrNull()
 
     AppBackground {
         LazyColumn(
@@ -48,16 +50,24 @@ internal fun AdminCashScreen(ordersRepository: AdminOrdersRepository, onBack: ()
                 Text("Caja", style = MaterialTheme.typography.headlineMedium, color = CreamText, fontWeight = FontWeight.Bold)
                 Text("Resumen de hoy", color = CreamText)
             }
-            item {
+            if (summary == null) item {
                 IngredientGlassCard {
-                    Text("Total vendido: ${formatPrice(cash + transfers + webpay)}", color = CreamText)
-                    Text("Efectivo: ${formatPrice(cash)}", color = CreamText)
-                    Text("Transferencias: ${formatPrice(transfers)}", color = CreamText)
-                    Text("Webpay: ${formatPrice(webpay)}", color = CreamText)
-                    Text("Pagos: ${todayPayments.size}", color = CreamText)
+                    Text(failure?.message ?: "Cargando ventas…", color = CreamText)
+                    if (failure != null) Button(onClick = { reload++ }) { Text("Reintentar") }
                 }
             }
-            items(todayPayments) { payment ->
+            if (summary != null) item {
+                IngredientGlassCard {
+                    Text("Total vendido: ${formatPrice(summary.amount)}", color = CreamText)
+                    Text("Efectivo: ${formatPrice(summary.cash)}", color = CreamText)
+                    Text("Transferencias: ${formatPrice(summary.transfers)}", color = CreamText)
+                    Text("Webpay: ${formatPrice(summary.webpay)}", color = CreamText)
+                    if (summary.count == 0) Text("Hoy aún no hay ventas confirmadas.", color = CreamText)
+                    if (summary.count > summary.recentPayments.size) Text("Abajo se muestran los pagos más recientes.", color = CreamText)
+                    Text("Pagos: ${summary.count}", color = CreamText)
+                }
+            }
+            items(summary?.recentPayments.orEmpty()) { payment ->
                 IngredientGlassCard {
                     Text(payment.orderNumber, color = CreamText, fontWeight = FontWeight.Bold)
                     Text(payment.dateTime.substringAfter(" ").take(5), color = CreamText)

@@ -7,5 +7,7 @@ internal interface OrderHistoryStorage {
 
     fun save(items: List<OrderHistoryItem>)
 
+    fun saveImmediately(items: List<OrderHistoryItem>)
+
     fun clear()
 }

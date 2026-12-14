@@ -8,6 +8,11 @@ internal class FallbackOrderStatusRepository(
     private val localRepository: OrderStatusRepository
 ) : OrderStatusRepository {
 
+    override suspend fun getStatuses(orderNumbers: List<String>): Result<Map<String, OrderStatusUpdate>> {
+        val remote = remoteRepository.getStatuses(orderNumbers)
+        return if (remote.isSuccess) remote else localRepository.getStatuses(orderNumbers)
+    }
+
     override suspend fun getStatus(
         orderNumber: String
     ): Result<OrderStatusUpdate> {

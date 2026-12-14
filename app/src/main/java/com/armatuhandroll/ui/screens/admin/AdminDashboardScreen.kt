@@ -59,13 +59,18 @@ internal fun AdminDashboardScreen(
     onExit: () -> Unit
 ) {
     var orders by remember { mutableStateOf<List<AdminOrder>>(emptyList()) }
-    var confirmedSalesToday by remember { mutableStateOf(0) }
+    var confirmedSalesToday by remember { mutableStateOf<Long?>(null) }
+    var cashUnavailable by remember { mutableStateOf(false) }
 
     LaunchedEffect(ordersRepository) {
         do {
             ordersRepository.getOrders().onSuccess { orders = it }
-            ordersRepository.getPayments().onSuccess { payments ->
-                confirmedSalesToday = payments.filter { it.paymentStatus == "confirmed" && it.isToday }.sumOf { it.amount }
+            ordersRepository.getCashSummary().onSuccess {
+                confirmedSalesToday = it.amount
+                cashUnavailable = false
+            }.onFailure {
+                confirmedSalesToday = null
+                cashUnavailable = true
             }
             delay(ADMIN_POLL_INTERVAL_MILLIS)
         } while (isActive)
@@ -75,7 +80,7 @@ internal fun AdminDashboardScreen(
         "Pedidos nuevos" to orders.count { it.status == OrderStatus.PENDING_REVIEW }.toString(),
         "En preparación" to orders.count { it.status == OrderStatus.PREPARING }.toString(),
         "Listos" to orders.count { it.status == OrderStatus.READY_FOR_PICKUP }.toString(),
-        "Ventas de hoy" to formatPrice(confirmedSalesToday)
+        "Ventas de hoy" to (confirmedSalesToday?.let(::formatPrice) ?: if (cashUnavailable) "Sin conexión a Caja" else "Cargando…")
     )
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()

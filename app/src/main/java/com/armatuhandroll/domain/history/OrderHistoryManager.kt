@@ -21,12 +21,16 @@ internal object OrderHistoryManager {
     }
 
     fun add(item: OrderHistoryItem) {
+        storage?.saveImmediately(listOf(item) + items)
         items.add(0, item)
-        persist()
     }
 
     fun updateStatus(orderNumber: String, status: OrderStatus): Boolean {
-        return updateStatus(orderNumber, OrderStatusUpdate(status))
+        val current = items.firstOrNull { it.orderNumber == orderNumber } ?: return false
+        val terminal = setOf(OrderStatus.DELIVERED, OrderStatus.REJECTED, OrderStatus.CANCELLED)
+        if (current.status in terminal || (status !in terminal && status.ordinal <= current.status.ordinal)) return false
+        return updateStatus(orderNumber, OrderStatusUpdate(status, current.rejectionReason, current.rejectionDetail,
+            current.paymentStatus, current.paymentMethod))
     }
 
     fun updateStatus(orderNumber: String, update: OrderStatusUpdate): Boolean {

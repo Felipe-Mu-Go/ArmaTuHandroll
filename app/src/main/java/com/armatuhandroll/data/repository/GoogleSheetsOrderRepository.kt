@@ -17,6 +17,11 @@ internal val APPS_SCRIPT_ENDPOINT_URL: String = BuildConfig.APPS_SCRIPT_OVERRIDE
     "https://script.google.com/macros/s/AKfycbzuA1_DjOwtrn0vl9pPEsfXExNFaLfW3akImx_Fd_nDMSxyTxYwRBOAk9sIMH4mbkPz7g/exec"
 }
 
+internal class TransferOrderNotSaved(message: String) : IllegalStateException(message)
+
+internal class TransferPriceChanged(val amount: Int, val unitPrices: List<Int>) :
+    IllegalStateException("El total cambió. Revisa el nuevo importe y vuelve a confirmar.")
+
 internal class GoogleSheetsOrderRepository : OrderRepository {
     override suspend fun sendOrder(order: OrderRequest): Result<TransferOrderReceipt> = withContext(Dispatchers.IO) {
         runCatching {
@@ -79,6 +84,13 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
             }
             check(connection.responseCode in 200..299) { "No se pudo conectar con el servicio de pedidos" }
             val response = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            if (response.optString("code") == "PRICE_CHANGED") {
+                val prices = response.getJSONArray("unitPrices")
+                throw TransferPriceChanged(response.getInt("amount"), List(prices.length()) { prices.getInt(it) })
+            }
+            if (response.optString("code") == "ORDER_NOT_SAVED") {
+                throw TransferOrderNotSaved(response.getString("message"))
+            }
             check(response.optBoolean("success")) {
                 response.optString("message", "No fue posible procesar el pedido")
             }

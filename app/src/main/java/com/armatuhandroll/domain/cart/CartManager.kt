@@ -90,6 +90,18 @@ internal object CartManager {
         }
     }
 
+    fun updatePrices(prices: List<Int>) {
+        require(prices.size == items.size)
+        items.indices.forEach { index -> items[index] = items[index].copy(unitPrice = prices[index]) }
+        persist()
+    }
+
+    fun reload() {
+        val savedItems = storage?.loadItems().orEmpty()
+        items.clear()
+        items.addAll(savedItems)
+    }
+
     fun total(): Int = items.sumOf { it.unitPrice * it.quantity }
 
     fun removeItem(index: Int) {

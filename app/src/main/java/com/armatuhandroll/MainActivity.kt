@@ -57,10 +57,7 @@ class MainActivity : ComponentActivity() {
 
                     val token = task.result
 
-                    Log.d(
-                        FCM_LOG_TAG,
-                        "Token FCM actual: $token"
-                    )
+                    Log.d(FCM_LOG_TAG, "Token FCM disponible: " + !token.isNullOrBlank())
                 }
         }
 
