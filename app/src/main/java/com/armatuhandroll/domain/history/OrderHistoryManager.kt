@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateListOf
 import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.model.OrderStatusUpdate
+import com.armatuhandroll.domain.model.canSendTransferProof
 
 internal object OrderHistoryManager {
     private var storage: OrderHistoryStorage? = null
@@ -23,6 +24,17 @@ internal object OrderHistoryManager {
     fun add(item: OrderHistoryItem) {
         storage?.saveImmediately(listOf(item) + items)
         items.add(0, item)
+    }
+
+    fun markTransferProofSent(orderNumber: String) {
+        val index = items.indexOfFirst { it.orderNumber == orderNumber }
+        if (index == -1) return
+        val item = items[index]
+        if (!item.canSendTransferProof) return
+
+        val updated = item.copy(transferProofSent = true)
+        storage?.saveImmediately(items.toMutableList().apply { set(index, updated) })
+        items[index] = updated
     }
 
     fun updateStatus(orderNumber: String, status: OrderStatus): Boolean {

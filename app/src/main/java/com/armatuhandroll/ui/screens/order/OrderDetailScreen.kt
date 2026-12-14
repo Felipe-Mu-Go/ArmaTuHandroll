@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,6 +38,7 @@ import com.armatuhandroll.core.util.formatPrice
 import com.armatuhandroll.domain.model.BankTransferDetails
 import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
+import com.armatuhandroll.domain.model.canSendTransferProof
 import com.armatuhandroll.ui.AppBackground
 import com.armatuhandroll.ui.components.IngredientGlassCard
 import com.armatuhandroll.ui.components.ConnectivityBanner
@@ -51,11 +53,10 @@ internal fun OrderDetailScreen(
     isConnected: Boolean,
     order: OrderHistoryItem,
     loadTransferDetails: suspend (String) -> Result<BankTransferDetails>,
+    onTransferProofSent: () -> Unit,
     onBack: () -> Unit
 ) {
     val status = order.status
-    val canSendProof = status == OrderStatus.PENDING_REVIEW &&
-        order.paymentMethod == "transfer" && order.paymentStatus != "confirmed"
     val snackbar = remember { SnackbarHostState() }
     AppBackground {
         Scaffold(
@@ -102,9 +103,12 @@ internal fun OrderDetailScreen(
                         value = status.displayName,
                         valueColor = Color(0xFFFFC857)
                     )
-                    when (order.paymentStatus) {
-                        "reported" -> DetailField("Pago", "Transferencia informada\nEsperando verificación", Color(0xFFFFC857))
-                        "confirmed" -> DetailField("Pago", "Pago confirmado", Color(0xFF8BF6A0))
+                    when {
+                        order.paymentStatus == "confirmed" -> DetailField("Pago", "Pago confirmado", Color(0xFF8BF6A0))
+                        status == OrderStatus.PENDING_REVIEW && order.transferProofSent ->
+                            DetailField("Pago", "Comprobante enviado\nEsperando verificación del abono", Color(0xFFFFC857))
+                        order.paymentStatus == "reported" ->
+                            DetailField("Pago", "Transferencia informada\nEsperando verificación", Color(0xFFFFC857))
                     }
                     if (status == OrderStatus.REJECTED) {
                         order.rejectionReason?.let { DetailField("Motivo", it.displayName) }
@@ -123,8 +127,8 @@ internal fun OrderDetailScreen(
                     )
                     DetailField("Productos", order.productsSummary)
                 }
-                if (canSendProof) {
-                    TransferInstructions(order, isConnected, loadTransferDetails, snackbar)
+                if (order.canSendTransferProof) {
+                    TransferInstructions(order, isConnected, loadTransferDetails, onTransferProofSent, snackbar)
                 }
             }
         }
@@ -136,6 +140,7 @@ private fun TransferInstructions(
     order: OrderHistoryItem,
     isConnected: Boolean,
     loadTransferDetails: suspend (String) -> Result<BankTransferDetails>,
+    onTransferProofSent: () -> Unit,
     snackbar: SnackbarHostState
 ) {
     val clipboard = LocalClipboardManager.current
@@ -144,6 +149,7 @@ private fun TransferInstructions(
     var details by remember(order.orderNumber) { mutableStateOf<BankTransferDetails?>(null) }
     var failed by remember(order.orderNumber) { mutableStateOf(false) }
     var retry by remember(order.orderNumber) { mutableStateOf(0) }
+    var openedWhatsApp by rememberSaveable(order.orderNumber) { mutableStateOf(false) }
     LaunchedEffect(order.orderNumber, isConnected, retry) {
         if (!isConnected) return@LaunchedEffect
         failed = false
@@ -158,7 +164,7 @@ private fun TransferInstructions(
 
     IngredientGlassCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
         Text("Transferencia bancaria", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("Si ya transferiste, envía el comprobante. Revisaremos el abono antes de preparar tu pedido.")
+        Text("Revisaremos el abono antes de preparar tu pedido.")
         val account = details
         when {
             !isConnected -> Text("Conéctate para consultar los datos de transferencia.")
@@ -189,17 +195,26 @@ private fun TransferInstructions(
             }
             else -> Text("Consultando datos bancarios…")
         }
-        Button(
+        OutlinedButton(
             modifier = Modifier.fillMaxWidth(),
             enabled = isConnected,
             onClick = {
                 val message = "Hola, adjunto el comprobante de mi pedido ${order.orderNumber} por ${formatPrice(order.totalPaid)}."
                 val encodedMessage = URLEncoder.encode(message, "UTF-8").replace("+", "%20")
                 runCatching { uriHandler.openUri("https://wa.me/$BUSINESS_WHATSAPP_NUMBER?text=$encodedMessage") }
+                    .onSuccess { openedWhatsApp = true }
                     .onFailure { scope.launch { snackbar.showSnackbar("No pudimos abrir WhatsApp. Escríbenos al +$BUSINESS_WHATSAPP_NUMBER.") } }
             }
-        ) { Text("Enviar comprobante por WhatsApp") }
-        Text("Adjunta el comprobante en el chat y envíalo.")
+        ) { Text(if (openedWhatsApp) "Volver a WhatsApp" else "Enviar comprobante por WhatsApp") }
+        Text("Cuando hayas enviado el comprobante en WhatsApp, confirma aquí.")
+        Button(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                runCatching(onTransferProofSent).onFailure {
+                    scope.launch { snackbar.showSnackbar("No pudimos guardar la confirmación. Inténtalo otra vez.") }
+                }
+            }
+        ) { Text("Ya envié el comprobante") }
     }
 }
 

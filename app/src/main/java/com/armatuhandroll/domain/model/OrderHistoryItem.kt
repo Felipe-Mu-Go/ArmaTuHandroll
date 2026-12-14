@@ -12,8 +12,13 @@ internal data class OrderHistoryItem(
     val rejectionReason: RejectionReason? = null,
     val rejectionDetail: String = "",
     val paymentStatus: String = "pending",
-    val paymentMethod: String = ""
+    val paymentMethod: String = "",
+    val transferProofSent: Boolean = false
 )
+
+internal val OrderHistoryItem.canSendTransferProof: Boolean
+    get() = status == OrderStatus.PENDING_REVIEW && paymentMethod == "transfer" &&
+        paymentStatus != "confirmed" && paymentStatus != "reported" && !transferProofSent
 
 internal val OrderHistoryItem.needsStatusRefresh: Boolean
     get() = when (status) {
