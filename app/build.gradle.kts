@@ -5,6 +5,7 @@ plugins {
 }
 
 val standaloneTransferTest = providers.gradleProperty("armaStandaloneTransferTest").orNull == "true"
+val transferTestFirebase = providers.gradleProperty("armaTransferTestFirebase").orNull == "true"
 val transferTestEndpoint = providers.gradleProperty("armaTestAppsScriptUrl").orElse("").get()
 require(transferTestEndpoint.isEmpty() ||
     Regex("https://script\\.google\\.com/macros/s/[A-Za-z0-9_-]+/exec").matches(transferTestEndpoint)) {
@@ -13,10 +14,14 @@ require(transferTestEndpoint.isEmpty() ||
 require(!standaloneTransferTest || transferTestEndpoint.isNotEmpty()) {
     "La app de prueba independiente requiere armaTestAppsScriptUrl"
 }
+require(!transferTestFirebase || standaloneTransferTest) {
+    "armaTransferTestFirebase requiere armaStandaloneTransferTest"
+}
 
 if (standaloneTransferTest) {
     layout.buildDirectory.set(layout.projectDirectory.dir("build/standalone-transfer"))
-} else {
+}
+if (!standaloneTransferTest || transferTestFirebase) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -48,7 +53,7 @@ android {
                 applicationIdSuffix = ".transferpruebas"
                 manifestPlaceholders["launcherLabel"] = "Arma Tu Handroll Pruebas"
                 manifestPlaceholders["paymentReturnScheme"] = "armatuhandroll-transferpruebas"
-                buildConfigField("boolean", "FIREBASE_PUSH_ENABLED", "false")
+                buildConfigField("boolean", "FIREBASE_PUSH_ENABLED", transferTestFirebase.toString())
             }
         }
         release {

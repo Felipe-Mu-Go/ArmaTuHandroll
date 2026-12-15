@@ -49,7 +49,10 @@ Para instalar la app de prueba junto a la habitual, compila con las propiedades
 `-ParmaStandaloneTransferTest=true` y `-ParmaTestAppsScriptUrl=<URL /exec de prueba>`
 al ejecutar `gradlew assembleDebug`. El APK se genera en
 `app/build/standalone-transfer/outputs/apk/debug/`, con el nombre **Arma Tu Handroll
-Pruebas** en el teléfono y sin notificaciones de Firebase. Compila para el
+Pruebas** en el teléfono. Para probar las notificaciones, agrega
+`-ParmaTransferTestFirebase=true` y usa un `app/google-services.json` con
+el registro Android `com.armatuhandroll.transferpruebas` en el proyecto
+Firebase configurado en Apps Script de prueba. Compila para el
 emulador con la misma URL de prueba y sin la primera propiedad para conservar
 su autorización en `ADMIN_DEVICES`. Para verificar ambos APK, actualiza primero
 la implementación de prueba con el `Code.gs` del mismo commit.

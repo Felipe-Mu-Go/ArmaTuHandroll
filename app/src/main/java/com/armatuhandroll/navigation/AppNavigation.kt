@@ -560,6 +560,7 @@ internal fun AppNavigation(
                     isConnected = isConnected,
                     order = order,
                     loadTransferDetails = orderRepository::getTransferDetails,
+                    onTransferProofSent = { OrderHistoryManager.markTransferProofSent(order.orderNumber) },
                     onBack = { navController.popBackStack() }
                 )
             }

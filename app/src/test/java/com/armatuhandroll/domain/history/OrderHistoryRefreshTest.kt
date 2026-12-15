@@ -5,6 +5,7 @@ import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.model.OrderStatusUpdate
 import com.armatuhandroll.domain.model.RejectionReason
+import com.armatuhandroll.domain.model.canSendTransferProof
 import com.armatuhandroll.domain.model.needsStatusRefresh
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,6 +53,37 @@ internal class OrderHistoryRefreshTest {
         assertFalse(rejected.copy(rejectionReason = RejectionReason.OTHER).needsStatusRefresh)
         assertFalse(active.copy(status = OrderStatus.CANCELLED).needsStatusRefresh)
         assertFalse(active.copy(status = OrderStatus.DELIVERED, paymentStatus = "confirmed").needsStatusRefresh)
+    }
+
+    @Test
+    fun `a pending server refresh does not prompt for proof the customer already sent`() {
+        val order = order()
+        OrderHistoryManager.add(order)
+        assertTrue(order.canSendTransferProof)
+
+        OrderHistoryManager.markTransferProofSent(order.orderNumber)
+        assertFalse(OrderHistoryManager.items.single().canSendTransferProof)
+
+        OrderHistoryManager.updateStatus(order.orderNumber, OrderStatusUpdate(
+            status = OrderStatus.PENDING_REVIEW,
+            paymentStatus = "pending",
+            paymentMethod = "transfer",
+            rejectionDetail = ""
+        ))
+        val pending = OrderHistoryManager.items.single()
+        assertTrue(pending.transferProofSent)
+        assertFalse(pending.canSendTransferProof)
+        assertTrue(pending.needsStatusRefresh)
+        assertEquals("pending", pending.paymentStatus)
+
+        OrderHistoryManager.updateStatus(order.orderNumber, OrderStatusUpdate(
+            status = OrderStatus.PREPARING,
+            paymentStatus = "confirmed",
+            paymentMethod = "transfer"
+        ))
+        val preparing = OrderHistoryManager.items.single()
+        assertEquals("confirmed", preparing.paymentStatus)
+        assertFalse(preparing.canSendTransferProof)
     }
 
     private fun order(paymentStatus: String = "pending") = OrderHistoryItem(
