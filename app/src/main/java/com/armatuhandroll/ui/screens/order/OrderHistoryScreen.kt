@@ -92,7 +92,7 @@ internal fun OrderHistoryScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(orders) { order ->
+                        items(orders, key = { it.orderNumber }) { order ->
                             OrderHistoryCard(
                                 order = order,
                                 onClick = { onOrderClick(order) }
