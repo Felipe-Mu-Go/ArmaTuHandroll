@@ -1,5 +1,7 @@
 package com.armatuhandroll.domain.history
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
@@ -10,33 +12,38 @@ internal object OrderHistoryManager {
     private var storage: OrderHistoryStorage? = null
     private var initialized = false
 
-    val items = mutableStateListOf<OrderHistoryItem>()
+    private val records = mutableStateListOf<OrderHistoryItem>()
+    val items: List<OrderHistoryItem> by derivedStateOf { preferredOrderHistoryEntries(records) }
 
+    @Synchronized
     fun initialize(storage: OrderHistoryStorage) {
         if (initialized) return
 
         this.storage = storage
-        items.clear()
-        items.addAll(storage.load())
+        records.clear()
+        records.addAll(storage.load())
         initialized = true
     }
 
+    @Synchronized
     fun add(item: OrderHistoryItem) {
-        storage?.saveImmediately(listOf(item) + items)
-        items.add(0, item)
+        if (records.any { it.orderNumber == item.orderNumber }) return
+        storage?.saveImmediately(listOf(item) + records)
+        records.add(0, item)
     }
 
+    @Synchronized
     fun markTransferProofSent(orderNumber: String) {
-        val index = items.indexOfFirst { it.orderNumber == orderNumber }
-        if (index == -1) return
-        val item = items[index]
+        val item = items.firstOrNull { it.orderNumber == orderNumber } ?: return
         if (!item.canSendTransferProof) return
 
+        val index = records.indexOf(item)
         val updated = item.copy(transferProofSent = true)
-        storage?.saveImmediately(items.toMutableList().apply { set(index, updated) })
-        items[index] = updated
+        storage?.saveImmediately(records.toMutableList().apply { set(index, updated) })
+        records[index] = updated
     }
 
+    @Synchronized
     fun updateStatus(orderNumber: String, status: OrderStatus): Boolean {
         val current = items.firstOrNull { it.orderNumber == orderNumber } ?: return false
         val terminal = setOf(OrderStatus.DELIVERED, OrderStatus.REJECTED, OrderStatus.CANCELLED)
@@ -45,11 +52,9 @@ internal object OrderHistoryManager {
             current.paymentStatus, current.paymentMethod))
     }
 
+    @Synchronized
     fun updateStatus(orderNumber: String, update: OrderStatusUpdate): Boolean {
-        val index = items.indexOfFirst { item -> item.orderNumber == orderNumber }
-        if (index == -1) return false
-
-        val currentItem = items[index]
+        val currentItem = items.firstOrNull { it.orderNumber == orderNumber } ?: return false
         val effectivePaymentStatus = preserveConfirmedPaymentStatus(
             currentItem.paymentStatus,
             update.paymentStatus
@@ -61,7 +66,7 @@ internal object OrderHistoryManager {
             currentItem.paymentMethod == update.paymentMethod
         ) return false
 
-        items[index] = currentItem.copy(
+        records[records.indexOf(currentItem)] = currentItem.copy(
             status = update.status,
             rejectionReason = update.rejectionReason,
             rejectionDetail = update.rejectionDetail,
@@ -72,15 +77,24 @@ internal object OrderHistoryManager {
         return true
     }
 
+    @Synchronized
     fun clear() {
-        items.clear()
+        records.clear()
         storage?.clear()
     }
 
     private fun persist() {
-        storage?.save(items.toList())
+        storage?.save(records.toList())
     }
 }
+
+// Old checkouts sometimes left one entry per payment attempt for the same order.
+internal fun preferredOrderHistoryEntries(records: List<OrderHistoryItem>): List<OrderHistoryItem> =
+    records.groupingBy { it.orderNumber }.reduce { _, current, candidate ->
+        if (!current.paymentStatus.equals("confirmed", ignoreCase = true) &&
+            candidate.paymentStatus.equals("confirmed", ignoreCase = true)
+        ) candidate else current
+    }.values.toList()
 
 internal fun preserveConfirmedPaymentStatus(current: String, incoming: String): String =
     if (current.equals("confirmed", ignoreCase = true)) "confirmed" else incoming

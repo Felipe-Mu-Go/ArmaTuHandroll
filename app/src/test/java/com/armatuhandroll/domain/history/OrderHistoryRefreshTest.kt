@@ -86,6 +86,34 @@ internal class OrderHistoryRefreshTest {
         assertFalse(preparing.canSendTransferProof)
     }
 
+    @Test
+    fun `legacy payment attempts display one order with the confirmed payment`() {
+        val pendingWebpay = order().copy(paymentMethod = "webpay")
+        val confirmedTransfer = order(paymentStatus = "confirmed").copy(status = OrderStatus.DELIVERED)
+        val otherOrder = order().copy(orderNumber = "PED-OTHER")
+        val records = listOf(otherOrder, pendingWebpay, confirmedTransfer)
+
+        assertEquals(listOf(otherOrder, confirmedTransfer), preferredOrderHistoryEntries(records))
+        assertEquals(
+            listOf(otherOrder, confirmedTransfer),
+            preferredOrderHistoryEntries(listOf(otherOrder, confirmedTransfer, pendingWebpay))
+        )
+    }
+
+    @Test
+    fun `saving the same order again preserves its existing payment and proof state`() {
+        val first = order(paymentStatus = "confirmed").copy(
+            status = OrderStatus.PREPARING,
+            transferProofSent = true
+        )
+        val otherOrder = order().copy(orderNumber = "PED-OTHER")
+        OrderHistoryManager.add(first)
+        OrderHistoryManager.add(otherOrder)
+        OrderHistoryManager.add(order(paymentStatus = "confirmed"))
+
+        assertEquals(listOf(otherOrder, first), OrderHistoryManager.items)
+    }
+
     private fun order(paymentStatus: String = "pending") = OrderHistoryItem(
         orderNumber = "PED-TESTFCM",
         productsSummary = "Handroll x1",

@@ -459,19 +459,19 @@ internal fun AppNavigation(
                             }
                             throw failure
                         }
-                        if (OrderHistoryManager.items.none { it.orderNumber == request.orderNumber }) {
-                            OrderHistoryManager.add(OrderHistoryItem(
-                                    orderNumber = request.orderNumber,
-                                    productsSummary = receipt.products,
-                                    quantityTotal = receipt.quantity,
-                                    totalPaid = receipt.amount,
-                                    estimatedTimeMinutes = receipt.quantity * 5,
-                                    username = request.username,
-                                    createdAt = System.currentTimeMillis(),
-                                    status = OrderStatus.PENDING_REVIEW,
-                                    paymentMethod = "transfer"
-                                ))
-                        }
+                        OrderHistoryManager.add(
+                            OrderHistoryItem(
+                                orderNumber = request.orderNumber,
+                                productsSummary = receipt.products,
+                                quantityTotal = receipt.quantity,
+                                totalPaid = receipt.amount,
+                                estimatedTimeMinutes = receipt.quantity * 5,
+                                username = request.username,
+                                createdAt = System.currentTimeMillis(),
+                                status = OrderStatus.PENDING_REVIEW,
+                                paymentMethod = "transfer"
+                            )
+                        )
                         val remaining = remainingCartItemsAfterPayment(CartManager.items.toList(), request.items)
                         transferStorage.finishPendingOrder(remaining)
                         pendingTransfer = null
