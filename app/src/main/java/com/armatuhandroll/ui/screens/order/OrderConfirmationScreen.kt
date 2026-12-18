@@ -5,6 +5,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -26,6 +28,7 @@ internal fun OrderConfirmationScreen(
     orderNumber: String,
     username: String,
     hasPendingSubmission: Boolean,
+    onExit: () -> Unit,
     submitOrder: suspend () -> Result<Unit>,
     onOrderSaved: () -> Unit
 ) {
@@ -33,7 +36,7 @@ internal fun OrderConfirmationScreen(
     val scope = rememberCoroutineScope()
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    BackHandler(enabled = isSubmitting || hasPendingSubmission) {}
+    BackHandler(enabled = isSubmitting || hasPendingSubmission) { if (!isSubmitting) onExit() }
 
     AppBackground {
         Scaffold(
@@ -60,6 +63,7 @@ internal fun OrderConfirmationScreen(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -97,9 +101,10 @@ internal fun OrderConfirmationScreen(
                         style = MaterialTheme.typography.bodyLarge
                     )
                 }
-                    Spacer(modifier = Modifier.weight(1f))
+
                     if (hasPendingSubmission && !isSubmitting) {
-                        Text("Reintenta para recuperar este mismo pedido.", color = Color.White)
+                        Text("Tu pedido está guardado en este teléfono. Puedes retomarlo desde el inicio cuando tengas conexión.", color = Color.White)
+                        OutlinedButton(onClick = onExit) { Text("Volver al inicio") }
                     }
                     errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Button(
@@ -128,7 +133,11 @@ internal fun OrderConfirmationScreen(
                     )
                     ) {
                             Text(
-                                text = if (isSubmitting) "Guardando pedido…" else "Confirmar pedido",
+                                text = when {
+                                    isSubmitting -> "Guardando pedido…"
+                                    hasPendingSubmission -> "Reintentar el mismo pedido"
+                                    else -> "Confirmar pedido"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )

@@ -47,7 +47,7 @@ import com.armatuhandroll.domain.model.ProductCustomizationConfig
 import com.armatuhandroll.domain.order.generateOrderNumber
 import com.armatuhandroll.domain.repository.OrderRepository
 import com.armatuhandroll.domain.repository.OrderStatusRepository
-import com.armatuhandroll.domain.repository.ProductRepository
+import com.armatuhandroll.data.local.ProductCatalog
 import com.armatuhandroll.ui.screens.cart.CartScreen
 import com.armatuhandroll.ui.screens.admin.AdminLoginScreen
 import com.armatuhandroll.ui.screens.admin.AdminDashboardScreen
@@ -73,7 +73,6 @@ internal fun AppNavigation(
     orderStatusNotifier: OrderStatusNotifier,
     openOrderHistoryEvents: Flow<Unit>,
     paymentReturnEvents: Flow<PaymentReturnRequest>,
-    productRepository: ProductRepository = LocalProductRepository(),
     orderRepository: OrderRepository = GoogleSheetsOrderRepository(),
     orderStatusRepository: OrderStatusRepository = FallbackOrderStatusRepository(
         remoteRepository = RemoteOrderStatusRepository(
@@ -110,13 +109,16 @@ internal fun AppNavigation(
     val uiState by appViewModel.uiState
     val transferStorage = remember { SharedPreferencesCartStorage(context) }
     var pendingTransfer by remember { mutableStateOf(transferStorage.pendingOrder()) }
-    LaunchedEffect(currentDestination, pendingTransfer) {
-        val saved = pendingTransfer
-        if (saved != null && currentDestination?.destination?.route in setOf(AppRoutes.HOME, AppRoutes.CART, AppRoutes.ORDER_CONFIRMATION)) {
-            appViewModel.prepareOrder(saved.expectedTotal, saved.items.sumOf { it.quantity }, saved.orderNumber, saved.items, saved.username)
-            if (currentDestination?.destination?.route != AppRoutes.ORDER_CONFIRMATION) {
-                navController.navigate(AppRoutes.ORDER_CONFIRMATION) { launchSingleTop = true }
-            }
+    fun resumeTransfer(request: OrderRequest) {
+        appViewModel.prepareOrder(request.expectedTotal, request.items.sumOf { it.quantity },
+            request.orderNumber, request.items, request.username)
+        navController.navigate(AppRoutes.ORDER_CONFIRMATION) { launchSingleTop = true }
+    }
+    LaunchedEffect(currentDestination) {
+        if (currentDestination?.destination?.route == AppRoutes.ORDER_CONFIRMATION &&
+            uiState.pendingOrderNumber.isBlank()) {
+            val request = pendingTransfer
+            if (request == null) navController.navigateToHome() else resumeTransfer(request)
         }
     }
     var selectedOrderNumber by rememberSaveable { mutableStateOf<String?>(null) }
@@ -129,6 +131,19 @@ internal fun AppNavigation(
         }
     )
     val isConnected = connectivityStatus == ConnectivityStatus.AVAILABLE
+    var menu by remember { mutableStateOf(ProductCatalog.fallback) }
+    var staleMenu by remember { mutableStateOf(false) }
+    val productRepository = remember(menu) { LocalProductRepository(menu) }
+    LaunchedEffect(currentDestination, isConnected) {
+        if (currentDestination?.destination?.route != AppRoutes.HOME || !isConnected) return@LaunchedEffect
+        while (isActive) {
+            orderRepository.getMenu().onSuccess {
+                menu = it
+                staleMenu = false
+            }.onFailure { staleMenu = true }
+            delay(60_000L)
+        }
+    }
     val checkoutRecoveryPreferences = remember {
         context.getSharedPreferences("checkout_recovery", android.content.Context.MODE_PRIVATE)
     }
@@ -222,8 +237,12 @@ internal fun AppNavigation(
             HomeScreen(
                 isConnected = isConnected,
                 products = productRepository.getProducts(),
+                staleMenu = staleMenu,
                 cartItemCount = CartManager.items.size,
-                onCartClick = { navController.navigate(AppRoutes.CART) },
+                pendingOrder = pendingTransfer?.orderNumber,
+                onCartClick = {
+                    pendingTransfer?.let { resumeTransfer(it) } ?: navController.navigate(AppRoutes.CART)
+                },
                 onOrderHistoryClick = {
                     navController.navigate(AppRoutes.ORDER_HISTORY) {
                         launchSingleTop = true
@@ -303,6 +322,7 @@ internal fun AppNavigation(
                 navController.popBackStack()
             } else {
                 CustomizedProductScreen(
+                    menu = menu,
                     product = product,
                     config = customizationConfig,
                     initialCustomization = null,
@@ -331,6 +351,7 @@ internal fun AppNavigation(
                 navController.popBackStack()
             } else {
                 CustomizedProductScreen(
+                    menu = menu,
                     product = product,
                     config = customizationConfig,
                     initialCustomization = cartItem.customization,
@@ -405,7 +426,8 @@ internal fun AppNavigation(
                 onRemoveItem = { index ->
                     CartManager.removeItem(index)
                 },
-                onCheckout = { username ->
+                onCheckout = checkout@{ username ->
+                    pendingTransfer?.let { resumeTransfer(it); return@checkout }
                     val items = CartManager.items.toList()
                     val total = items.sumOf { it.unitPrice * it.quantity }
                     val itemCount = items.sumOf { it.quantity }
@@ -428,6 +450,7 @@ internal fun AppNavigation(
                 orderNumber = uiState.pendingOrderNumber,
                 username = uiState.pendingOrderUsername,
                 hasPendingSubmission = pendingTransfer != null,
+                onExit = { navController.navigateToHome() },
                 submitOrder = {
                     runCatching {
                         val pending = uiState
@@ -437,7 +460,7 @@ internal fun AppNavigation(
                             expectedTotal = pending.pendingOrderTotal,
                             username = pending.pendingOrderUsername,
                             fcmToken = if (BuildConfig.FIREBASE_PUSH_ENABLED) {
-                                fcmTokenProvider.getToken().getOrNull()
+                                kotlinx.coroutines.withTimeoutOrNull(5_000L) { fcmTokenProvider.getToken().getOrNull() }
                             } else {
                                 null
                             }
@@ -469,9 +492,13 @@ internal fun AppNavigation(
                                 username = request.username,
                                 createdAt = System.currentTimeMillis(),
                                 status = OrderStatus.PENDING_REVIEW,
-                                paymentMethod = "transfer"
+                                paymentMethod = "transfer",
+                                notificationKey = request.notificationKey
                             )
                         )
+                        if (BuildConfig.FIREBASE_PUSH_ENABLED) {
+                            com.armatuhandroll.data.notification.OrderTokenSync.schedule(context)
+                        }
                         val remaining = remainingCartItemsAfterPayment(CartManager.items.toList(), request.items)
                         transferStorage.finishPendingOrder(remaining)
                         pendingTransfer = null
@@ -516,7 +543,7 @@ internal fun AppNavigation(
                 isConnected = isConnected,
                 orders = OrderHistoryManager.items,
                 onBack = { navController.popBackStack() },
-                onClearHistory = { OrderHistoryManager.clear() },
+                onClearHistory = { OrderHistoryManager.clearCompleted() },
                 onOrderClick = { order ->
                     selectedOrderNumber = order.orderNumber
                     navController.navigate(AppRoutes.ORDER_DETAIL)
@@ -571,7 +598,7 @@ internal fun AppNavigation(
 
 private fun NavHostController.navigateToHome() {
     navigate(AppRoutes.HOME) {
-        popUpTo(graph.startDestinationId) {
+        popUpTo(AppRoutes.HOME) {
             inclusive = false
         }
         launchSingleTop = true

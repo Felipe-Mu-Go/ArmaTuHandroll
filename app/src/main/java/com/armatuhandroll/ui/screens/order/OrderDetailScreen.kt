@@ -56,6 +56,7 @@ internal fun OrderDetailScreen(
     onTransferProofSent: () -> Unit,
     onBack: () -> Unit
 ) {
+    var reviewingProof by rememberSaveable(order.orderNumber) { mutableStateOf(false) }
     val status = order.status
     val snackbar = remember { SnackbarHostState() }
     AppBackground {
@@ -127,8 +128,21 @@ internal fun OrderDetailScreen(
                     )
                     DetailField("Productos", order.productsSummary)
                 }
-                if (order.canSendTransferProof) {
-                    TransferInstructions(order, isConnected, loadTransferDetails, onTransferProofSent, snackbar)
+                val canReview = status == OrderStatus.PENDING_REVIEW && order.paymentMethod == "transfer" &&
+                    order.transferProofSent && order.paymentStatus != "confirmed"
+                if (canReview) {
+                    OutlinedButton(
+                        onClick = { reviewingProof = !reviewingProof },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    ) {
+                        Text(if (reviewingProof) "Ocultar datos" else "Ver datos o reenviar comprobante")
+                    }
+                }
+                if (order.canSendTransferProof || (canReview && reviewingProof)) {
+                    TransferInstructions(order, isConnected, loadTransferDetails, {
+                        onTransferProofSent()
+                        reviewingProof = false
+                    }, snackbar)
                 }
             }
         }
@@ -206,7 +220,7 @@ private fun TransferInstructions(
                     .onFailure { scope.launch { snackbar.showSnackbar("No pudimos abrir WhatsApp. Escríbenos al +$BUSINESS_WHATSAPP_NUMBER.") } }
             }
         ) { Text(if (openedWhatsApp) "Volver a WhatsApp" else "Enviar comprobante por WhatsApp") }
-        Text("Cuando hayas enviado el comprobante en WhatsApp, confirma aquí.")
+        if (!order.transferProofSent) Text("Cuando hayas enviado el comprobante en WhatsApp, confirma aquí.")
         Button(
             modifier = Modifier.fillMaxWidth(),
             onClick = {
@@ -214,7 +228,7 @@ private fun TransferInstructions(
                     scope.launch { snackbar.showSnackbar("No pudimos guardar la confirmación. Inténtalo otra vez.") }
                 }
             }
-        ) { Text("Ya envié el comprobante") }
+        ) { Text(if (order.transferProofSent) "Cerrar datos" else "Ya envié el comprobante") }
     }
 }
 

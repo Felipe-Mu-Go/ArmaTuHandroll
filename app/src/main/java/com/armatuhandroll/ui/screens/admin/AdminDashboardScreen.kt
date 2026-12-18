@@ -58,13 +58,16 @@ internal fun AdminDashboardScreen(
     onCashClick: () -> Unit,
     onExit: () -> Unit
 ) {
-    var orders by remember { mutableStateOf<List<AdminOrder>>(emptyList()) }
+    var orders by remember { mutableStateOf<List<AdminOrder>?>(null) }
+    var ordersUnavailable by remember { mutableStateOf(false) }
     var confirmedSalesToday by remember { mutableStateOf<Long?>(null) }
     var cashUnavailable by remember { mutableStateOf(false) }
 
     LaunchedEffect(ordersRepository) {
         do {
-            ordersRepository.getOrders().onSuccess { orders = it }
+            val result = ordersRepository.getOrders()
+            ordersUnavailable = result.isFailure
+            orders = result.getOrNull()
             ordersRepository.getCashSummary().onSuccess {
                 confirmedSalesToday = it.amount
                 cashUnavailable = false
@@ -76,10 +79,12 @@ internal fun AdminDashboardScreen(
         } while (isActive)
     }
 
+    fun count(status: OrderStatus) = orders?.count { it.status == status }?.toString()
+        ?: if (ordersUnavailable) "Sin datos" else "Cargando…"
     val summary = listOf(
-        "Pedidos nuevos" to orders.count { it.status == OrderStatus.PENDING_REVIEW }.toString(),
-        "En preparación" to orders.count { it.status == OrderStatus.PREPARING }.toString(),
-        "Listos" to orders.count { it.status == OrderStatus.READY_FOR_PICKUP }.toString(),
+        "Pedidos nuevos" to count(OrderStatus.PENDING_REVIEW),
+        "En preparación" to count(OrderStatus.PREPARING),
+        "Listos" to count(OrderStatus.READY_FOR_PICKUP),
         "Ventas de hoy" to (confirmedSalesToday?.let(::formatPrice) ?: if (cashUnavailable) "Sin conexión a Caja" else "Cargando…")
     )
     val snackbarHostState = remember { SnackbarHostState() }
@@ -106,6 +111,9 @@ internal fun AdminDashboardScreen(
                         color = CreamText, fontWeight = FontWeight.Bold)
                     Text("Arma Tu Handroll", style = MaterialTheme.typography.titleMedium, color = CreamText)
                     Spacer(Modifier.height(8.dp))
+                }
+                if (ordersUnavailable) item {
+                    Text("No se pudieron actualizar los pedidos. Reintentando…", color = MaterialTheme.colorScheme.error)
                 }
                 item { AdminSummaryCards(summary) }
                 item { DashboardCard("Pedidos", "Ver y gestionar pedidos", Icons.Default.ReceiptLong, onOrdersClick) }

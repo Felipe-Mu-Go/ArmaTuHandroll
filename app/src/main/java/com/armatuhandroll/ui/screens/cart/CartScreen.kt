@@ -115,13 +115,14 @@ internal fun CartScreen(
                         Text("Total general: ${formatPrice(total)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
                     PrimaryActionButton(
-                        text = "Continuar al resumen",
+                        text = if (cartItems.size > 100 || cartItems.any { it.quantity !in 1..100 })
+                            "Máximo 100 líneas y 100 unidades por línea" else "Continuar al resumen",
                         onClick = {
                             username = ""
                             showCheckoutDialog = true
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = cartItems.isNotEmpty()
+                        enabled = cartItems.size in 1..100 && cartItems.all { it.quantity in 1..100 }
                     )
                 }
             }
@@ -136,7 +137,7 @@ internal fun CartScreen(
                         Text("Ingrese su nombre para retiro")
                         OutlinedTextField(
                             value = username,
-                            onValueChange = { username = it },
+                            onValueChange = { username = it.take(120) },
                             label = { Text("Nombre para retiro") },
                             singleLine = true
                         )

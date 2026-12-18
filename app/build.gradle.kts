@@ -25,6 +25,10 @@ if (!standaloneTransferTest || transferTestFirebase) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+val offlineMenu = providers.fileContents(rootProject.layout.projectDirectory.file("apps-script/Code.gs"))
+    .asText.get().substringAfter("var DEFAULT_MENU_ = ").substringBefore("};").plus("}")
+    .replace("\n", "").replace("\r", "").replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "com.armatuhandroll"
     compileSdk = 34
@@ -33,6 +37,7 @@ android {
         applicationId = "com.armatuhandroll"
         minSdk = 24
         targetSdk = 34
+        buildConfigField("String", "OFFLINE_MENU", "\"$offlineMenu\"")
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "APPS_SCRIPT_OVERRIDE", "\"\"")

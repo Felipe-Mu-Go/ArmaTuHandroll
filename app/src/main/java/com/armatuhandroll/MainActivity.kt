@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val token = task.result
+                    com.armatuhandroll.data.notification.OrderTokenSync.schedule(applicationContext)
 
                     Log.d(FCM_LOG_TAG, "Token FCM disponible: " + !token.isNullOrBlank())
                 }

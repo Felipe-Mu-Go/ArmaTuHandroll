@@ -2,7 +2,6 @@ package com.armatuhandroll.domain.cart
 
 import androidx.compose.runtime.mutableStateListOf
 import com.armatuhandroll.core.util.formatPrice
-import com.armatuhandroll.data.local.ProductCatalog
 import com.armatuhandroll.domain.model.CartItem
 import com.armatuhandroll.domain.model.IngredientCustomization
 import com.armatuhandroll.domain.model.Product
@@ -39,7 +38,7 @@ internal object CartManager {
         } else {
             emptyList()
         }
-        val baseDetailLines = if (ProductCatalog.hasIncludedRemovableBases(product.name)) {
+        val baseDetailLines = if (!product.chargesExtraBases) {
             listOf(
                 "Palta: ${if (customization.bases.contains("Palta")) "Con palta" else "Sin palta"}",
                 "Queso crema: ${if (customization.bases.contains("Queso crema")) "Con queso crema" else "Sin queso crema"}"

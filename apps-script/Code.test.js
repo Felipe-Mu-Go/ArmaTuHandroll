@@ -1172,6 +1172,25 @@ test("cash counts all confirmed payments today independently of the history limi
   assert.deepEqual(result.todayTotals, { count: 101, amount: 454500, cash: 0, transfer: 454500, webpay: 0 });
 });
 
+test("notification rotation requires the per-order key or possession of a legacy token", () => {
+  const state = transferHarness();
+  const key = randomUUID();
+  createTransferOrder(state, "PED-12345", { notificationKey: key, fcm_token: "initial" });
+  createTransferOrder(state, "PED-54321", { fcm_token: "previous" });
+  const refresh = (key, previousToken) => postRaw(state, {
+    action: "refreshOrderNotifications", token: "new", previousToken,
+    orders: [{number: "PED-12345", key}, {number: "PED-54321", key: ""}]
+  });
+  refresh(randomUUID(), "initial");
+  assert.equal(state.orders.rows[2][8], "initial");
+  assert.equal(state.orders.rows[3][8], "previous");
+  refresh(key, "previous");
+  assert.equal(state.orders.rows[2][8], "new");
+  assert.equal(state.orders.rows[3][8], "new");
+  verifyTransfer(state);
+  assert.equal(state.orders.rows[2][14], state.sandbox.sha256_(key));
+});
+
 let passed = 0;
 for (const { name, operation } of tests) {
   try {

@@ -16,6 +16,8 @@ function doPost(e) {
       return createJsonResponse({ success: false, message: "Webpay está deshabilitado. Actualiza la app para pagar por transferencia." });
     }
 
+    if (data.action === "refreshOrderNotifications") return refreshOrderNotifications_(data);
+
     if (data.action === "listOrderStatuses") return listOrderStatuses_(data.orderNumbers);
 
     if (data.action === "createTransferOrder") return createOrder_(data.order || {});
@@ -62,16 +64,25 @@ function doPost(e) {
   }
 }
 
-// Debe coincidir con ProductCatalog e IngredientCustomization en Android.
-var TRANSFER_CATALOG_ = {
-  1: { name: "Handroll", price: 3500, chargesExtraBases: true },
-  2: { name: "SushiBurger", price: 5500, chargesExtraBases: false },
-  3: { name: "SushiPleto", price: 5000, chargesExtraBases: false },
-  4: { name: "Gohan", price: 6500, chargesExtraBases: false }
+// Gradle also packages this JSON as the offline menu for the installed app.
+var DEFAULT_MENU_ = {
+  "products": [
+    {"id":1,"name":"Handroll","price":3500,"chargesExtraBases":true,"description":"Elige una proteína, una base y un vegetal incluidos en el precio."},
+    {"id":2,"name":"SushiBurger","price":5500,"chargesExtraBases":false,"description":"Arroz y nori con palta y queso crema opcionales."},
+    {"id":3,"name":"SushiPleto","price":5000,"chargesExtraBases":false,"description":"Personaliza las proteínas y los vegetales. Incluye palta y queso crema opcionales."},
+    {"id":4,"name":"Gohan","price":6500,"chargesExtraBases":false,"description":"Base de arroz con palta y queso crema opcionales."}
+  ],
+  "proteins": ["Camarón","Carne","Kanikama","Palmito","Champiñón","Pollo"],
+  "bases": ["Palta","Queso crema"],
+  "vegetables": ["Cebollín","Ciboulette","Choclo"],
+  "proteinExtra":1000, "baseExtra":1000, "vegetableExtra":500
 };
-var TRANSFER_PROTEINS_ = ["Camarón", "Carne", "Kanikama", "Palmito", "Champiñón", "Pollo"];
-var TRANSFER_BASES_ = ["Palta", "Queso crema"];
-var TRANSFER_VEGETABLES_ = ["Cebollín", "Ciboulette", "Choclo"];
+var TRANSFER_CATALOG_ = {};
+DEFAULT_MENU_.products.forEach(function(product) { TRANSFER_CATALOG_[product.id] = product; });
+
+function storeMenu_() {
+  return DEFAULT_MENU_;
+}
 
 function validSelections_(values, allowed) {
   return Array.isArray(values) && values.every(function(value, index) {
@@ -79,7 +90,8 @@ function validSelections_(values, allowed) {
   });
 }
 
-function priceTransferOrder_(items) {
+function priceTransferOrder_(items, menu) {
+  menu = menu || storeMenu_();
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) return null;
   var amount = 0;
   var quantity = 0;
@@ -89,13 +101,13 @@ function priceTransferOrder_(items) {
     var item = items[index];
     if (!item || !Number.isInteger(item.productId) || !Number.isInteger(item.quantity) ||
         item.quantity < 1 || item.quantity > 100) return null;
-    var product = TRANSFER_CATALOG_[item.productId];
-    if (!product || !validSelections_(item.proteins, TRANSFER_PROTEINS_) ||
-        !validSelections_(item.bases, TRANSFER_BASES_) ||
-        !validSelections_(item.vegetables, TRANSFER_VEGETABLES_)) return null;
-    var extra = Math.max(0, item.proteins.length - 1) * 1000 +
-      Math.max(0, item.vegetables.length - 1) * 500 +
-      (product.chargesExtraBases ? Math.max(0, item.bases.length - 1) * 1000 : 0);
+    var product = menu.products.find(function(entry) { return entry.id === item.productId; });
+    if (!product || !validSelections_(item.proteins, menu.proteins) ||
+        !validSelections_(item.bases, menu.bases) ||
+        !validSelections_(item.vegetables, menu.vegetables)) return null;
+    var extra = Math.max(0, item.proteins.length - 1) * menu.proteinExtra +
+      Math.max(0, item.vegetables.length - 1) * menu.vegetableExtra +
+      (product.chargesExtraBases ? Math.max(0, item.bases.length - 1) * menu.baseExtra : 0);
     amount += (product.price + extra) * item.quantity;
     quantity += item.quantity;
     var selections = [];
@@ -131,6 +143,10 @@ function createOrder_(data) {
   if (!Array.isArray(data.items) || data.items.length === 0 || data.items.length > 100) {
     return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "Revisa los productos y las cantidades del pedido" });
   }
+  var notificationKey = String(data.notificationKey || "");
+  if (notificationKey && !/^[a-f0-9-]{36}$/i.test(notificationKey)) {
+    return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "Clave de avisos inválida" });
+  }
   var fingerprint = "SHA256-" + sha256_(JSON.stringify([username, data.items.map(function(item) {
     item = item || {};
     return [item.productId, item.quantity, item.proteins, item.bases, item.vegetables];
@@ -151,7 +167,7 @@ function createOrder_(data) {
           var matches = row[12] ? row[12] === fingerprint : legacyPrice &&
             previous.amount === data.expectedTotal && previous.products === legacyPrice.products && row[6] === username;
           if (row[11] !== "transfer_whatsapp" || !matches) {
-            return createJsonResponse({ success: false, message: "El número corresponde a otro pedido" });
+            return createJsonResponse({ success: false, code: "ORDER_NOT_SAVED", message: "El número corresponde a otro pedido. Vuelve al carrito." });
           }
           return transferOrderReceipt_(orderNumber, previous);
         }
@@ -169,12 +185,38 @@ function createOrder_(data) {
     sheet.appendRow([
       orderNumber, Utilities.formatDate(new Date(), spreadsheet.getSpreadsheetTimeZone(), "yyyy-MM-dd HH:mm:ss"),
       pricing.products, pricing.quantity, pricing.amount, (pricing.quantity * 5) + " minutos", sheetLiteral_(username),
-      "pending_review", token, "", "", "transfer_whatsapp", fingerprint
+      "pending_review", token, "", "", "transfer_whatsapp", fingerprint, "", notificationKey ? sha256_(notificationKey) : ""
     ]);
     SpreadsheetApp.flush();
     return transferOrderReceipt_(orderNumber, pricing);
   } catch (error) {
     return createJsonResponse({ success: false, message: error.toString() });
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
+function refreshOrderNotifications_(data) {
+  if (typeof data.token !== "string" || !/^[A-Za-z0-9:_-]{1,4096}$/.test(data.token) ||
+      !Array.isArray(data.orders) || data.orders.length > 50) {
+    return createJsonResponse({ success: false, message: "Datos de avisos inválidos" });
+  }
+  var credentials = createSafeMap_();
+  data.orders.forEach(function(order) { credentials[order.number] = String(order.key || ""); });
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    var sheet = ordersSpreadsheet_().getSheetByName("Hoja 1");
+    var rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 15).getValues() : [];
+    rows.forEach(function(row, index) {
+      var key = credentials[row[0]];
+      if (key === undefined || row[8] === data.token || ["rejected", "delivered", "cancelled"].indexOf(row[7]) !== -1) return;
+      var owner = row[14] ? key && equalAdminValues_(row[14], sha256_(key)) :
+        typeof data.previousToken === "string" && data.previousToken && row[8] === data.previousToken;
+      if (owner) sheet.getRange(index + 2, 9).setValue(data.token);
+    });
+    SpreadsheetApp.flush();
+    return createJsonResponse({ success: true });
   } finally {
     if (lock.hasLock()) lock.releaseLock();
   }
@@ -223,6 +265,9 @@ function getTransferDetails_(orderNumber) {
 
 function doGet(e) {
   try {
+    if (e.parameter.action === "menu") {
+      return createJsonResponse({success: true, menu: storeMenu_()});
+    }
     if (e.parameter.action === "transferDetails") {
       return getTransferDetails_(e.parameter.orderNumber);
     }

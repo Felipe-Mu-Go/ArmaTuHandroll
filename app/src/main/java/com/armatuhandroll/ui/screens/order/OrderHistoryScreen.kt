@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.armatuhandroll.core.util.formatPrice
 import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
+import com.armatuhandroll.domain.model.needsStatusRefresh
 import com.armatuhandroll.ui.AppBackground
 import com.armatuhandroll.ui.components.IngredientGlassCard
 import com.armatuhandroll.ui.components.ConnectivityBanner
@@ -101,11 +102,12 @@ internal fun OrderHistoryScreen(
                     }
                     Button(
                         onClick = { showClearConfirmation = true },
+                        enabled = orders.any { !it.needsStatusRefresh },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        Text("Borrar historial")
+                        Text("Borrar pedidos finalizados")
                     }
                 }
             }
@@ -118,11 +120,11 @@ internal fun OrderHistoryScreen(
                 showClearConfirmation = false
             },
             title = {
-                Text("¿Borrar historial?")
+                Text("¿Borrar pedidos finalizados?")
             },
             text = {
                 Text(
-                    "Se eliminarán todos los pedidos guardados en este dispositivo."
+                    "Se conservarán los pedidos activos y los que aún se están actualizando."
                 )
             },
             confirmButton = {

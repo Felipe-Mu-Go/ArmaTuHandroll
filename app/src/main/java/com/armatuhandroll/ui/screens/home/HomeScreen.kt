@@ -25,7 +25,9 @@ import com.armatuhandroll.ui.components.ProductCard
 internal fun HomeScreen(
     isConnected: Boolean,
     products: List<Product>,
+    staleMenu: Boolean,
     cartItemCount: Int,
+    pendingOrder: String?,
     onCartClick: () -> Unit,
     onOrderHistoryClick: () -> Unit,
     onAdminAccessRequest: () -> Unit,
@@ -94,6 +96,12 @@ internal fun HomeScreen(
                     .padding(innerPadding)
             ) {
                 ConnectivityBanner(isConnected = isConnected)
+                if (staleMenu) Text("Menú guardado · verificaremos el precio al confirmar", Modifier.padding(horizontal = 16.dp))
+                if (pendingOrder != null) {
+                    Button(onClick = onCartClick, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        Text("Retomar pedido $pendingOrder")
+                    }
+                }
                 Text(
                     text = "Productos disponibles",
                     style = MaterialTheme.typography.titleLarge,

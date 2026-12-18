@@ -25,6 +25,7 @@ import com.armatuhandroll.ui.components.SecondaryActionButton
 @Composable
 internal fun CustomizedProductScreen(
     product: Product,
+    menu: com.armatuhandroll.data.local.ProductCatalog,
     config: ProductCustomizationConfig,
     initialCustomization: IngredientCustomization?,
     initialQuantity: Int,
@@ -37,15 +38,15 @@ internal fun CustomizedProductScreen(
     onFinishSelection: (IngredientCustomization, Int) -> Unit,
     onBack: () -> Unit
 ) {
-    val selectedProteins = remember(initialCustomization) { mutableStateListOf<String>().apply { addAll(initialCustomization?.proteins.orEmpty()) } }
+    val selectedProteins = remember(initialCustomization) { mutableStateListOf<String>().apply { addAll(initialCustomization?.proteins.orEmpty().intersect(proteinOptions.toSet())) } }
     val selectedBases = remember(initialCustomization, product.name) {
         mutableStateListOf<String>().apply {
             val initialBases = initialCustomization?.bases
                 ?: if (hasIncludedRemovableBases) baseOptions else emptyList()
-            addAll(initialBases)
+            addAll(initialBases.intersect(baseOptions.toSet()))
         }
     }
-    val selectedVegetables = remember(initialCustomization) { mutableStateListOf<String>().apply { addAll(initialCustomization?.vegetables.orEmpty()) } }
+    val selectedVegetables = remember(initialCustomization) { mutableStateListOf<String>().apply { addAll(initialCustomization?.vegetables.orEmpty().intersect(vegetableOptions.toSet())) } }
     var quantity by remember(initialQuantity, isEditing) {
         mutableStateOf(if (isEditing) initialQuantity.coerceAtLeast(1) else initialQuantity.coerceAtLeast(0))
     }
@@ -58,7 +59,10 @@ internal fun CustomizedProductScreen(
         proteins = selectedProteins.toList(),
         bases = selectedBases.toList(),
         vegetables = selectedVegetables.toList(),
-        chargeBaseExtras = !hasIncludedRemovableBases
+        chargeBaseExtras = !hasIncludedRemovableBases,
+        proteinPrice = menu.proteinExtra,
+        basePrice = menu.baseExtra,
+        vegetablePrice = menu.vegetableExtra
     )
     val hasValidIngredients = when (product.name) {
         "Handroll", "SushiBurger", "SushiPleto", "Gohan" -> {
@@ -129,7 +133,7 @@ internal fun CustomizedProductScreen(
                     IngredientGlassCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                "Cantidad",
+                                if (quantity >= 100) "Cantidad · máximo 100" else "Cantidad",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold
@@ -153,7 +157,8 @@ internal fun CustomizedProductScreen(
                                 )
                                 SecondaryActionButton(
                                     text = "+",
-                                    onClick = { quantity++ },
+                                    onClick = { if (quantity < 100) quantity++ },
+                                    enabled = quantity < 100,
                                     modifier = Modifier.defaultMinSize(minWidth = 54.dp)
                                 )
                             }
@@ -163,7 +168,7 @@ internal fun CustomizedProductScreen(
                 item {
                     IngredientCategory(
                         title = "Proteínas",
-                        subtitle = "1 sin costo, extras +$1.000",
+                        subtitle = "1 sin costo, extras +${formatPrice(menu.proteinExtra)}",
                         options = proteinOptions,
                         selected = selectedProteins,
                         onToggle = { toggleSelection(selectedProteins, it) }
@@ -174,7 +179,7 @@ internal fun CustomizedProductScreen(
                     val baseSubtitle = if (hasIncludedRemovableBases) {
                         "Desmarca para quitar. No modifica el precio."
                     } else {
-                        "1 sin costo, segunda +$1.000"
+                        "1 sin costo, segunda +${formatPrice(menu.baseExtra)}"
                     }
                     IngredientCategory(
                         title = baseTitle,
@@ -187,7 +192,7 @@ internal fun CustomizedProductScreen(
                 item {
                     IngredientCategory(
                         title = "Vegetales",
-                        subtitle = "1 sin costo, extras +$500",
+                        subtitle = "1 sin costo, extras +${formatPrice(menu.vegetableExtra)}",
                         options = vegetableOptions,
                         selected = selectedVegetables,
                         onToggle = { toggleSelection(selectedVegetables, it) }
@@ -219,7 +224,7 @@ internal fun CustomizedProductScreen(
                     PrimaryActionButton(
                         text = if (isEditing) "Guardar cambios" else "Finalizar selección",
                         onClick = { onFinishSelection(customization, quantity) },
-                        enabled = quantity > 0 && hasValidIngredients,
+                        enabled = quantity in 1..100 && hasValidIngredients,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
