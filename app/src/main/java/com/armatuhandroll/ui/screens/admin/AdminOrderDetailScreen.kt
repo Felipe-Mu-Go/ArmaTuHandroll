@@ -1,5 +1,7 @@
 package com.armatuhandroll.ui.screens.admin
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,7 +59,7 @@ internal fun AdminOrderDetailScreen(
     onOrderUpdated: (AdminOrder) -> Unit,
     onBack: () -> Unit
 ) {
-    var displayedOrder by remember(order.orderNumber) { mutableStateOf(order) }
+    var displayedOrder by remember(order) { mutableStateOf(order) }
     var isUpdating by remember { mutableStateOf(false) }
     var isRejecting by remember { mutableStateOf(false) }
     var showRejectionSelector by remember { mutableStateOf(false) }
@@ -72,6 +74,9 @@ internal fun AdminOrderDetailScreen(
     val amount = receivedAmount.toIntOrNull()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val printEnabled = remember { context.getSharedPreferences("admin_options", android.content.Context.MODE_PRIVATE)
+        .getBoolean("print", true) }
 
     fun updateStatus(newStatus: OrderStatus) {
         if (isUpdating) return
@@ -159,7 +164,7 @@ internal fun AdminOrderDetailScreen(
             onDismissRequest = { if (!isUpdating) showRejectionSelector = false },
             title = { Text("¿Por qué rechazas este pedido?") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     RejectionReason.values().forEach { reason ->
                         Row {
                             RadioButton(
@@ -204,7 +209,7 @@ internal fun AdminOrderDetailScreen(
             onDismissRequest = { if (!isUpdating) showTransferConfirmation = false },
             title = { Text("Verificar transferencia") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("Pedido ${displayedOrder.orderNumber} · ${formatPrice(displayedOrder.totalPaid)}")
                     Row {
                         Checkbox(checked = proofReceived, onCheckedChange = { proofReceived = it })
@@ -354,6 +359,14 @@ internal fun AdminOrderDetailScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Rechazar pedido") }
                     }
+                }
+                if (printEnabled && displayedOrder.paymentStatus == "confirmed" &&
+                    displayedOrder.status in setOf(OrderStatus.PREPARING, OrderStatus.READY_FOR_PICKUP)) item {
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                        runCatching { printTicket(context, displayedOrder) }.onFailure {
+                            scope.launch { snackbarHostState.showSnackbar("Impresión no disponible en este equipo") }
+                        }
+                    }) { Text("Imprimir comanda") }
                 }
                 when (displayedOrder.status) {
                     OrderStatus.ACCEPTED -> item {

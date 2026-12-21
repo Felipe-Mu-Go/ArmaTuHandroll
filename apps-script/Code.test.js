@@ -83,6 +83,7 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   const sheets = { WEBPAY_TRANSACTIONS: transactions, PAYMENTS: payments, "Hoja 1": orders, ADMIN_DEVICES: adminDevices };
   const spreadsheet = {
     getSheetByName: (name) => sheets[name] || null,
+    insertSheet: (name) => (sheets[name] = new FakeSheet([])),
     getSpreadsheetTimeZone: () => "UTC"
   };
   const lockStats = { waits: 0, releases: 0, held: false };
@@ -125,6 +126,7 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (name) => scriptProperties[name] || null,
+        setProperties: (values) => Object.assign(scriptProperties, values),
         setProperty: (name, value) => { scriptProperties[name] = value; },
         deleteProperty: (name) => { delete scriptProperties[name]; }
       })
@@ -425,9 +427,9 @@ test("listOrders performs the same local repair as client polling", () => {
 test("administrative acceptance repairs Webpay before checking payment", () => {
   const state = harness({ transactionStatus: "confirmed", paymentStatus: "pending" });
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
-  const response = JSON.parse(state.sandbox.updateOrderStatus_({
-    installationId: "admin", orderNumber: "ORDER-1", newStatus: "accepted"
-  }).text);
+  const response = postTransfer(state, {
+    action: "updateOrderStatus", installationId: "ADMIN", orderNumber: "ORDER-1", newStatus: "accepted"
+  });
   assert.equal(response.success, true);
   assert.equal(state.payments.rows[1][5], "confirmed");
   assert.equal(state.sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Hoja 1").rows[1][7], "accepted");
@@ -698,9 +700,9 @@ test("ambiguous Webpay resolved as authorized blocks cash registration", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   const calls = authorizedStatus(state);
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.equal(calls(), 1);
   assert.equal(state.payments.rows.length, 2);
@@ -720,9 +722,9 @@ test("ambiguous Webpay resolved as authorized blocks order rejection", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   const calls = authorizedStatus(state);
-  const response = JSON.parse(state.sandbox.rejectOrder_({
-    installationId: "admin", orderNumber: "ORDER-1", reason: "store_closed"
-  }).text);
+  const response = postTransfer(state, {
+    action: "rejectOrder", installationId: "ADMIN", orderNumber: "ORDER-1", reason: "store_closed"
+  });
   assert.equal(response.success, false);
   assert.equal(calls(), 1);
   assert.equal(state.sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Hoja 1").rows[1][7], "pending_review");
@@ -732,9 +734,9 @@ test("definitively failed Webpay allows cash registration", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   state.sandbox.webpayFetch_ = () => ({ code: 200, body: { status: "FAILED" } });
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, true);
   assert.equal(state.payments.rows.at(-1)[5], "confirmed");
 });
@@ -743,9 +745,9 @@ test("unresolved Webpay status blocks irreversible payment changes", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   state.sandbox.webpayFetch_ = () => { throw new Error("status unavailable"); };
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.deepEqual(statuses(state), ["pending", "pending"]);
   assert.equal(state.payments.rows.length, 2);
@@ -756,9 +758,9 @@ test("local confirmation blocks irreversible change without status GET", () => {
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   let remoteCalls = 0;
   state.sandbox.webpayFetch_ = () => { remoteCalls += 1; };
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.equal(remoteCalls, 0);
 });
@@ -771,9 +773,9 @@ test("confirmed attempt among multiple attempts blocks irreversible change witho
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   let remoteCalls = 0;
   state.sandbox.webpayFetch_ = () => { remoteCalls += 1; };
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.equal(remoteCalls, 0);
   assert.equal(state.payments.rows[1][5], "confirmed");
@@ -1117,7 +1119,7 @@ test("active orders survive the recent history limit", () => {
 test("a retried transfer survives a price change while unsubmitted carts require a new confirmation", () => {
   const state = transferHarness();
   assert.equal(createTransferOrder(state).amount, 3500);
-  state.sandbox.TRANSFER_CATALOG_[1].price = 4500;
+  state.sandbox.DEFAULT_MENU_.products[0].price = 4500;
   assert.equal(createTransferOrder(state).amount, 3500);
   const newNumber = "PED-22222";
   const quote = createTransferOrder(state, newNumber);
@@ -1170,6 +1172,172 @@ test("cash counts all confirmed payments today independently of the history limi
   const result = postTransfer(state, { action: "listPayments", installationId: "ADMIN" });
   assert.equal(result.payments.length, 100);
   assert.deepEqual(result.todayTotals, { count: 101, amount: 454500, cash: 0, transfer: 454500, webpay: 0 });
+});
+
+test("notification rotation requires the per-order key or possession of a legacy token", () => {
+  const state = transferHarness();
+  const key = randomUUID();
+  createTransferOrder(state, "PED-12345", { notificationKey: key, fcm_token: "initial" });
+  createTransferOrder(state, "PED-54321", { fcm_token: "previous" });
+  const refresh = (key, previousToken) => postRaw(state, {
+    action: "refreshOrderNotifications", token: "new", previousToken,
+    orders: [{number: "PED-12345", key}, {number: "PED-54321", key: ""}]
+  });
+  refresh(randomUUID(), "initial");
+  assert.equal(state.orders.rows[2][8], "initial");
+  assert.equal(state.orders.rows[3][8], "previous");
+  refresh(key, "previous");
+  assert.equal(state.orders.rows[2][8], "new");
+  assert.equal(state.orders.rows[3][8], "new");
+  verifyTransfer(state);
+  assert.equal(state.orders.rows[2][14], state.sandbox.sha256_(key));
+});
+
+function changeMenu(state, overrides = {}) {
+  const menu = JSON.parse(state.sandbox.doGet({parameter: {action: "menu"}}).text).menu;
+  menu.prices = Object.fromEntries(menu.products.map(product => [product.id, product.price]));
+  return postTransfer(state, { action: "updateMenu", installationId: "ADMIN", menu: {...menu, ...overrides} });
+}
+
+test("closing stops new orders, keeps retries, and allows preparing accepted transfers", () => {
+  const state = transferHarness();
+  assert.equal(createTransferOrder(state).minutes, 5);
+  assert.equal(postRaw(state, {action: "updateMenu", menu: {enabled: false}}).code, "ADMIN_SESSION_REQUIRED");
+  assert.equal(changeMenu(state, {enabled: false}).menu.open, false);
+  assert.equal(createTransferOrder(state, "PED-OTHER").code, "ORDER_NOT_SAVED");
+  assert.equal(createTransferOrder(state).amount, 3500);
+  assert.equal(verifyTransfer(state).status, "preparing");
+  assert.equal(changeMenu(state, {enabled: true}).menu.open, true);
+  assert.equal(createTransferOrder(state, "PED-OTHER").minutes, 10);
+  assert.equal(state.orders.appendedRows.length, 2);
+});
+
+test("stock and new pricing apply only to new orders and cannot overwrite a newer revision", () => {
+  const state = transferHarness();
+  assert.equal(createTransferOrder(state).success, true);
+  assert.equal(changeMenu(state, {unavailable: ["Pollo"]}).success, true);
+  assert.equal(changeMenu(state, {revision: 0}).success, false);
+  assert.equal(createTransferOrder(state, "PED-STOCK").code, "ORDER_NOT_SAVED");
+  assert.equal(changeMenu(state, {disabledProducts: [1], unavailable: []}).success, true);
+  assert.equal(createTransferOrder(state, "PED-STOCK").code, "ORDER_NOT_SAVED");
+  assert.equal(changeMenu(state, {disabledProducts: [], prices: {1:4500, 2:5500, 3:5000, 4:6500}}).success, true);
+  assert.equal(createTransferOrder(state, "PED-STOCK").amount, 4500);
+  assert.equal(createTransferOrder(state).amount, 3500);
+});
+
+test("daily hours use the business timezone, including shifts crossing midnight", () => {
+  const state = transferHarness();
+  state.sandbox.localDate_ = () => "00:30";
+  assert.equal(changeMenu(state, {start: "12:00", end: "20:00"}).menu.open, false);
+  assert.equal(changeMenu(state, {start: "21:00", end: "01:00"}).menu.open, true);
+  assert.equal(changeMenu(state, {start: "25:00", end: "18:00"}).success, false);
+  state.sandbox.localDate_ = () => "01:00";
+  assert.equal(createTransferOrder(state).code, "ORDER_NOT_SAVED");
+});
+
+test("daily, calendar week and monthly sales include only confirmed payments, with product counts", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  verifyTransfer(state);
+  for (const [date, amount] of [["2026-09-07", 1000], ["2026-09-06", 2500], ["2026-08-31", 500]]) {
+    state.payments.appendRow([date, "OTHER", date, "transfer", amount, "confirmed"]);
+  }
+  state.payments.appendRow(["X", "OTHER", "2026-09-08", "transfer", 10000, "reported"]);
+  const read = (period, offset = 0) => postTransfer(state, {action: "salesReport", installationId: "ADMIN", period, offset}).report;
+  assert.equal(read("day").totals.amount, 3500);
+  assert.equal(read("week").totals.amount, 4500);
+  assert.equal(read("month").totals.amount, 7000);
+  assert.equal(read("month", -1).totals.amount, 500);
+  assert.equal(read("week").products.Handroll, 1);
+  assert.equal(postRaw(state, {action: "salesReport"}).code, "ADMIN_SESSION_REQUIRED");
+});
+
+test("daily close guards against late payments and repeats a snapshot only once", () => {
+  const state = transferHarness();
+  const read = () => postTransfer(state, {action: "salesReport", installationId: "ADMIN", period: "day", offset: 0}).report;
+  const close = revision => postTransfer(state, {action: "closeCash", installationId: "ADMIN", revision});
+  const before = read();
+  createTransferOrder(state);
+  verifyTransfer(state);
+  assert.equal(close(before.revision).success, false);
+  const today = read();
+  assert.ok(close(today.revision).report.closedAt);
+  assert.ok(close(today.revision).report.closedAt);
+  assert.equal(state.sandbox.ordersSpreadsheet_().getSheetByName("CIERRES_CAJA").getLastRow(), 2);
+  state.payments.appendRow(["LATE", "OTHER", "2026-09-08", "transfer", 1000, "confirmed"]);
+  assert.equal(read().previousClose, true);
+  assert.equal(close(read().revision).report.totals.amount, 4500);
+  assert.equal(state.sandbox.ordersSpreadsheet_().getSheetByName("CIERRES_CAJA").getLastRow(), 3);
+});
+
+test("settings protect the account, recheck PIN, prevent stale edits and keep pending recipients stable", () => {
+  const state = transferHarness();
+  const installationId = "ADMIN";
+  const pin = state.scriptProperties.ADMIN_PIN;
+  assert.equal(postRaw(state, {action:"getSettings", installationId}).code, "ADMIN_SESSION_REQUIRED");
+  const config = postTransfer(state, {action:"getSettings", installationId});
+  assert.equal(config.devices.length, 2);
+  const save = {action:"saveBank", installationId, pin, revision:config.revision, account:{...config.account, bank:"Otro banco de prueba"}};
+  assert.equal(postTransfer(state, {...save, pin:"00000000"}).success, false);
+  const updated = postTransfer(state, save);
+  assert.equal(updated.account.bank, save.account.bank);
+  assert.equal(postTransfer(state, save).success, false);
+  assert.equal(createTransferOrder(state).success, true);
+  assert.equal(postTransfer(state, {...save, revision:updated.revision, account:config.account}).success, false);
+  assert.equal(state.scriptProperties.TRANSFER_BANK, save.account.bank);
+  assert.equal(verifyTransfer(state).success, true);
+  assert.equal(postTransfer(state, {...save, revision:updated.revision, account:config.account}).success, true);
+});
+
+test("revoking a device invalidates its session even if the device is enabled again", () => {
+  const state = transferHarness();
+  const installationId = "ADMIN", pin = state.scriptProperties.ADMIN_PIN;
+  const config = postTransfer(state, {action:"getSettings", installationId});
+  const id = randomUUID();
+  const edit = {action:"setDevice", installationId, pin, id, label:"Caja", revision:config.revision, active:true};
+  assert.equal(postTransfer(state, {...edit, id:installationId, active:false}).success, false);
+  const added = postTransfer(state, edit);
+  assert.equal(added.devices.length, 3);
+  const session = postRaw(state, {action:"signInAdmin", installationId:id, pin});
+  const list = () => postRaw(state, {action:"listOrders", installationId:id, sessionToken:session.sessionToken});
+  assert.equal(list().success, true);
+  const removed = postTransfer(state, {...edit, revision:added.revision, active:false});
+  assert.equal(list().success, false);
+  assert.equal(postTransfer(state, {...edit, revision:removed.revision}).success, true);
+  assert.equal(list().success, false);
+});
+
+test("cart limits and updated extra prices require explicit customer reconfirmation", () => {
+  const state = transferHarness();
+  const item = {productId:1, quantity:100, proteins:["Pollo", "Carne"], bases:[], vegetables:[]};
+  assert.equal(createTransferOrder(state, "PED-LIMIT", {items:[{...item, quantity:101}]}).code, "ORDER_NOT_SAVED");
+  assert.equal(createTransferOrder(state, "PED-LIMIT", {items:Array(101).fill(item)}).code, "ORDER_NOT_SAVED");
+  assert.equal(changeMenu(state, {proteinExtra:1500}).success, true);
+  const newPrice = createTransferOrder(state, "PED-LIMIT", {items:[item], expectedTotal:450000});
+  assert.equal(newPrice.code, "PRICE_CHANGED");
+  assert.equal(newPrice.amount, 500000);
+  assert.equal(newPrice.menu.proteinExtra, 1500);
+  assert.equal(state.orders.writes, 0);
+  assert.equal(createTransferOrder(state, "PED-LIMIT", {items:[item], expectedTotal:newPrice.amount}).success, true);
+});
+
+test("an admin session revoked while waiting for the order lock cannot confirm a transfer", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  assert.equal(postTransfer(state, {action:"listOrders", installationId:"ADMIN"}).success, true);
+  const getLock = state.sandbox.LockService.getScriptLock;
+  state.sandbox.LockService.getScriptLock = () => {
+    const lock = getLock();
+    const wait = lock.waitLock;
+    lock.waitLock = () => {
+      wait();
+      state.adminDevices.rows[1][2] = false;
+    };
+    return lock;
+  };
+  assert.equal(verifyTransfer(state).code, "ADMIN_SESSION_REQUIRED");
+  assert.equal(state.payments.appendedRows.length, 0);
+  assert.equal(state.orders.rows[2][7], "pending_review");
 });
 
 let passed = 0;

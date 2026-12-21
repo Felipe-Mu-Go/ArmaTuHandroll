@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONArray
+import com.armatuhandroll.data.local.ProductCatalog
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -33,6 +35,37 @@ internal class AppsScriptAdminOrdersRepository(
         session.value = null
         if (token != null) execute("signOutAdmin", JSONObject(), token)
     }
+
+    suspend fun updateMenu(menu: ProductCatalog): Result<ProductCatalog> {
+        val settings = JSONObject()
+            .put("revision", menu.revision).put("enabled", menu.enabled)
+            .put("start", menu.start).put("end", menu.end)
+            .put("disabledProducts", JSONArray(menu.disabledProducts.toList()))
+            .put("unavailable", JSONArray(menu.unavailable.toList()))
+            .put("prices", JSONObject(menu.products.associate { it.id.toString() to it.price }))
+            .put("proteinExtra", menu.proteinExtra).put("baseExtra", menu.baseExtra)
+            .put("vegetableExtra", menu.vegetableExtra)
+        return execute("updateMenu", JSONObject().put("menu", settings))
+            .mapCatching { ProductCatalog.parse(it.getJSONObject("menu")) }
+    }
+
+    suspend fun getSettings() = execute("getSettings").mapCatching(AdminConfig::parse)
+
+    suspend fun setDevice(device: AdminDevice, revision: String, pin: String) =
+        execute("setDevice", JSONObject().put("id", device.id).put("label", device.label)
+            .put("active", device.active).put("revision", revision).put("pin", pin)).mapCatching(AdminConfig::parse)
+
+    suspend fun saveBank(bank: Map<String, String>, revision: String, pin: String) =
+        execute("saveBank", JSONObject().put("account", JSONObject(bank)).put("revision", revision)
+            .put("pin", pin)).mapCatching(AdminConfig::parse)
+
+    suspend fun getReport(period: String, offset: Int) = execute(
+        "salesReport", JSONObject().put("period", period).put("offset", offset)
+    ).mapCatching { SalesReport.parse(it.getJSONObject("report")) }
+
+    suspend fun closeCash(revision: String) = execute(
+        "closeCash", JSONObject().put("revision", revision)
+    ).mapCatching { SalesReport.parse(it.getJSONObject("report")) }
 
     override suspend fun getOrders(): Result<List<AdminOrder>> = execute("listOrders").mapCatching { payload ->
         val orders = payload.getJSONArray("orders")

@@ -13,7 +13,8 @@ internal data class OrderHistoryItem(
     val rejectionDetail: String = "",
     val paymentStatus: String = "pending",
     val paymentMethod: String = "",
-    val transferProofSent: Boolean = false
+    val transferProofSent: Boolean = false,
+    val notificationKey: String = ""
 )
 
 internal val OrderHistoryItem.canSendTransferProof: Boolean

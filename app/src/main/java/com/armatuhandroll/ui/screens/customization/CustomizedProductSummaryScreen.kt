@@ -1,7 +1,8 @@
 package com.armatuhandroll.ui.screens.customization
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,7 +36,7 @@ internal fun CustomizedProductSummaryScreen(
     val finalPrice = product.price + customization.totalExtra
     val totalPrice = finalPrice * quantity
 
-    AppBackground {
+    AppBackground(overlayAlpha = 0.72f) {
         Scaffold(
             containerColor = Color.Transparent,
             contentColor = Color.White,
@@ -53,6 +54,7 @@ internal fun CustomizedProductSummaryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -78,8 +80,8 @@ internal fun CustomizedProductSummaryScreen(
                 Text("Precio base: ${formatPrice(product.price)}")
                 Text("Cantidad: $quantity")
                 Text("Total final por unidad: ${formatPrice(finalPrice)}", fontWeight = FontWeight.Bold)
-                Text("Total por $quantity unidades: ${formatPrice(totalPrice)}", fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.weight(1f))
+                Text("Total a pagar  ·  ${formatPrice(totalPrice)}", fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(4.dp))
                 SecondaryActionButton(
                     text = if (isEditing) "Actualizar y seguir comprando" else "Agregar y seguir comprando",
                     onClick = onSaveAndContinueShopping,

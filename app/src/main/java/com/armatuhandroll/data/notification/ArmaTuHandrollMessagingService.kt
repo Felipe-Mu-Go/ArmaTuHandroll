@@ -45,7 +45,7 @@ internal class ArmaTuHandrollMessagingService :
     override fun onNewToken(token: String) {
         super.onNewToken(token)
 
-        Log.d(TAG, "Token FCM actualizado")
+        OrderTokenSync.schedule(applicationContext)
     }
 
     override fun onMessageReceived(message: RemoteMessage) {

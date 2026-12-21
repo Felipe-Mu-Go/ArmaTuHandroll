@@ -35,13 +35,13 @@ import com.armatuhandroll.R
 fun AppBackground(
     @DrawableRes backgroundRes: Int = R.drawable.fondo,
     modifier: Modifier = Modifier,
-    overlayAlpha: Float = 0.35f,
+    overlayAlpha: Float = 0.56f,
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         Image(
             painter = painterResource(id = backgroundRes),
-            contentDescription = "Fondo de la aplicación",
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )

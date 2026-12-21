@@ -1,5 +1,6 @@
 package com.armatuhandroll.ui.screens.admin
 
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,7 +41,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.armatuhandroll.core.util.formatPrice
-import com.armatuhandroll.domain.model.AdminOrder
+import com.armatuhandroll.data.local.ProductCatalog
+import com.armatuhandroll.navigation.AppRoutes
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.repository.AdminOrdersRepository
 import com.armatuhandroll.ui.AppBackground
@@ -54,17 +56,22 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AdminDashboardScreen(
     ordersRepository: AdminOrdersRepository,
+    orderState: AdminOrdersUiState,
+    menu: ProductCatalog?,
+    onMenuChange: suspend (ProductCatalog) -> Result<ProductCatalog>,
+    onOpen: (String) -> Unit,
     onOrdersClick: () -> Unit,
     onCashClick: () -> Unit,
     onExit: () -> Unit
 ) {
-    var orders by remember { mutableStateOf<List<AdminOrder>>(emptyList()) }
+    val orders = (orderState as? AdminOrdersUiState.Loaded)?.orders
+    val ordersUnavailable = orderState == AdminOrdersUiState.Error
+    var saving by remember { mutableStateOf(false) }
     var confirmedSalesToday by remember { mutableStateOf<Long?>(null) }
     var cashUnavailable by remember { mutableStateOf(false) }
 
     LaunchedEffect(ordersRepository) {
         do {
-            ordersRepository.getOrders().onSuccess { orders = it }
             ordersRepository.getCashSummary().onSuccess {
                 confirmedSalesToday = it.amount
                 cashUnavailable = false
@@ -76,20 +83,16 @@ internal fun AdminDashboardScreen(
         } while (isActive)
     }
 
+    fun count(status: OrderStatus) = orders?.count { it.status == status }?.toString()
+        ?: if (ordersUnavailable) "Sin datos" else "Cargando…"
     val summary = listOf(
-        "Pedidos nuevos" to orders.count { it.status == OrderStatus.PENDING_REVIEW }.toString(),
-        "En preparación" to orders.count { it.status == OrderStatus.PREPARING }.toString(),
-        "Listos" to orders.count { it.status == OrderStatus.READY_FOR_PICKUP }.toString(),
+        "Pedidos nuevos" to count(OrderStatus.PENDING_REVIEW),
+        "En preparación" to count(OrderStatus.PREPARING),
+        "Listos" to count(OrderStatus.READY_FOR_PICKUP),
         "Ventas de hoy" to (confirmedSalesToday?.let(::formatPrice) ?: if (cashUnavailable) "Sin conexión a Caja" else "Cargando…")
     )
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val comingSoon: () -> Unit = {
-        scope.launch {
-            snackbarHostState.showSnackbar("Disponible en un próximo sprint")
-        }
-        Unit
-    }
 
     AppBackground {
         Scaffold(
@@ -107,13 +110,41 @@ internal fun AdminDashboardScreen(
                     Text("Arma Tu Handroll", style = MaterialTheme.typography.titleMedium, color = CreamText)
                     Spacer(Modifier.height(8.dp))
                 }
+                item {
+                    IngredientGlassCard {
+                        Text(when {
+                            menu == null -> "Disponibilidad sin verificar"
+                            menu.open -> "Local abierto"
+                            menu.enabled -> "Fuera de horario"
+                            else -> "Recepción de pedidos pausada"
+                        }, color = CreamText, fontWeight = FontWeight.Bold)
+                        if (menu != null) {
+                            if (menu.start.isNotEmpty()) Text("Horario de ${menu.start} a ${menu.end}")
+                            Button(enabled = !saving, onClick = {
+                                saving = true
+                                scope.launch {
+                                    val result = onMenuChange(menu.copy(enabled = !menu.enabled))
+                                    saving = false
+                                    result.exceptionOrNull()?.let {
+                                        snackbarHostState.showSnackbar(it.message ?: "No se pudo cambiar la recepción")
+                                    }
+                                }
+                            }) {
+                                Text(if (menu.enabled) "Pausar pedidos" else "Habilitar pedidos")
+                            }
+                        }
+                    }
+                }
+                if (ordersUnavailable) item {
+                    Text("No se pudieron actualizar los pedidos. Reintentando…", color = MaterialTheme.colorScheme.error)
+                }
                 item { AdminSummaryCards(summary) }
                 item { DashboardCard("Pedidos", "Ver y gestionar pedidos", Icons.Default.ReceiptLong, onOrdersClick) }
                 item { DashboardCard("Caja", "Pagos confirmados del día", Icons.Default.PointOfSale, onCashClick) }
-                item { DashboardCard("Ventas", "Resumen de ventas del día", Icons.Default.TrendingUp, comingSoon) }
-                item { DashboardCard("Productos", "Conteo por producto", Icons.Default.Inventory2, comingSoon) }
-                item { DashboardCard("Reportes", "Historial y estadísticas", Icons.Default.Assessment, comingSoon) }
-                item { DashboardCard("Configuración", "Dispositivo, impresión y acceso", Icons.Default.Settings, comingSoon) }
+                item { DashboardCard("Ventas", "Día, semana y mes", Icons.Default.TrendingUp) { onOpen(AppRoutes.ADMIN_SALES) } }
+                item { DashboardCard("Productos", "Precios y disponibilidad", Icons.Default.Inventory2) { onOpen(AppRoutes.ADMIN_PRODUCTS) } }
+                item { DashboardCard("Reportes", "Historial y Excel", Icons.Default.Assessment) { onOpen(AppRoutes.ADMIN_REPORTS) } }
+                item { DashboardCard("Configuración", "Horario, cuenta y dispositivos", Icons.Default.Settings) { onOpen(AppRoutes.ADMIN_SETTINGS) } }
                 item {
                     Button(
                         onClick = onExit,
@@ -132,7 +163,7 @@ internal fun AdminSummaryCards(summary: List<Pair<String, String>>) {
         summary.chunked(2).forEach { entries ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 entries.forEach { (label, value) ->
-                    IngredientGlassCard(modifier = Modifier.weight(1f)) {
+                    IngredientGlassCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
                         Text(label, color = CreamText)
                         Text(value, color = CreamText, style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold)
@@ -147,12 +178,16 @@ internal fun AdminSummaryCards(summary: List<Pair<String, String>>) {
 private fun DashboardCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
     IngredientGlassCard(
         modifier = Modifier.clickable(onClick = onClick),
-        contentPadding = PaddingValues(20.dp)
+        contentPadding = PaddingValues(16.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = CreamText)
-        Spacer(Modifier.height(10.dp))
-        Text(title, color = CreamText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(description, color = CreamText, style = MaterialTheme.typography.bodyLarge)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Icon(icon, contentDescription = null, tint = CreamText)
+            Column(Modifier.weight(1f)) {
+                Text(title, color = CreamText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(description, color = CreamText.copy(alpha = 0.82f), style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("›", color = CreamText, style = MaterialTheme.typography.headlineSmall)
+        }
     }
 }
 

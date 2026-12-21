@@ -39,7 +39,7 @@ internal object CartManager {
         } else {
             emptyList()
         }
-        val baseDetailLines = if (ProductCatalog.hasIncludedRemovableBases(product.name)) {
+        val baseDetailLines = if (!product.chargesExtraBases) {
             listOf(
                 "Palta: ${if (customization.bases.contains("Palta")) "Con palta" else "Sin palta"}",
                 "Queso crema: ${if (customization.bases.contains("Queso crema")) "Con queso crema" else "Sin queso crema"}"
@@ -90,10 +90,26 @@ internal object CartManager {
         }
     }
 
-    fun updatePrices(prices: List<Int>) {
-        require(prices.size == items.size)
-        items.indices.forEach { index -> items[index] = items[index].copy(unitPrice = prices[index]) }
-        persist()
+    fun requote(original: List<CartItem>, prices: List<Int>, total: Int, menu: ProductCatalog?): List<CartItem> {
+        require(prices.size == original.size && prices.all { it > 0 })
+        val updated = original.zip(prices) { item, price ->
+            val product = menu?.products?.find { it.id == item.productId }
+            if (item.customization == null || product == null) item.copy(unitPrice = price)
+            else {
+                val options = item.customization.copy(
+                    proteinPrice = menu.proteinExtra, basePrice = menu.baseExtra, vegetablePrice = menu.vegetableExtra,
+                    chargeBaseExtras = product.chargesExtraBases
+                )
+                customizedCartItem(product, options, item.quantity, item.fixedIngredients).also { check(it.unitPrice == price) }
+            }
+        }
+        check(updated.sumOf { it.unitPrice.toLong() * it.quantity } == total.toLong())
+        if (items.toList() == original) {
+            items.clear()
+            items.addAll(updated)
+            persist()
+        }
+        return updated
     }
 
     fun reload() {

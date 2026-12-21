@@ -6,29 +6,29 @@ import com.armatuhandroll.domain.model.Product
 import com.armatuhandroll.domain.model.ProductCustomizationConfig
 import com.armatuhandroll.domain.repository.ProductRepository
 
-internal class LocalProductRepository : ProductRepository {
-    override fun getProducts(): List<Product> = ProductCatalog.products
+internal class LocalProductRepository(private val menu: ProductCatalog) : ProductRepository {
+    override fun getProducts(): List<Product> = menu.products
 
     override fun getProductById(productId: Int?): Product? =
-        ProductCatalog.products.firstOrNull { it.id == productId }
+        menu.products.firstOrNull { it.id == productId }
 
-    override fun getProteinOptions(): List<String> = ProductCatalog.proteinOptions
+    override fun getProteinOptions(): List<String> = menu.proteinOptions.filterNot { it in menu.unavailable }
 
-    override fun getBaseOptions(): List<String> = ProductCatalog.baseOptions
+    override fun getBaseOptions(): List<String> = menu.baseOptions.filterNot { it in menu.unavailable }
 
-    override fun getVegetableOptions(): List<String> = ProductCatalog.vegetableOptions
+    override fun getVegetableOptions(): List<String> = menu.vegetableOptions.filterNot { it in menu.unavailable }
 
     override fun getCustomizationConfig(productName: String): ProductCustomizationConfig? =
-        ProductCatalog.customizableProductsConfig[productName]
+        menu.customizableProductsConfig[productName]
 
     override fun isCustomizable(productName: String): Boolean =
-        ProductCatalog.customizableProductsConfig.containsKey(productName)
+        menu.customizableProductsConfig.containsKey(productName)
 
     override fun hasIncludedRemovableBases(productName: String): Boolean =
-        ProductCatalog.hasIncludedRemovableBases(productName)
+        menu.products.any { it.name == productName && !it.chargesExtraBases }
 
     override fun getFixedIngredients(
         product: Product,
         customization: IngredientCustomization
-    ): List<String> = ProductCatalog.fixedIngredientsFor(product, customization)
+    ): List<String> = menu.customizableProductsConfig[product.name]?.fixedIngredients.orEmpty()
 }

@@ -47,13 +47,8 @@ import com.armatuhandroll.domain.model.ProductCustomizationConfig
 import com.armatuhandroll.domain.order.generateOrderNumber
 import com.armatuhandroll.domain.repository.OrderRepository
 import com.armatuhandroll.domain.repository.OrderStatusRepository
-import com.armatuhandroll.domain.repository.ProductRepository
+import com.armatuhandroll.data.local.ProductCatalog
 import com.armatuhandroll.ui.screens.cart.CartScreen
-import com.armatuhandroll.ui.screens.admin.AdminLoginScreen
-import com.armatuhandroll.ui.screens.admin.AdminDashboardScreen
-import com.armatuhandroll.ui.screens.admin.AdminOrdersScreen
-import com.armatuhandroll.ui.screens.admin.AdminOrderDetailScreen
-import com.armatuhandroll.ui.screens.admin.AdminCashScreen
 import com.armatuhandroll.domain.model.AdminOrder
 import com.armatuhandroll.ui.screens.customization.CustomizedProductScreen
 import com.armatuhandroll.ui.screens.customization.CustomizedProductSummaryScreen
@@ -64,6 +59,7 @@ import com.armatuhandroll.ui.screens.order.OrderHistoryScreen
 import com.armatuhandroll.ui.util.customizationBackgroundRes
 import com.armatuhandroll.ui.viewmodel.AppViewModel
 import kotlinx.coroutines.delay
+import com.armatuhandroll.ui.screens.admin.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 
@@ -73,7 +69,6 @@ internal fun AppNavigation(
     orderStatusNotifier: OrderStatusNotifier,
     openOrderHistoryEvents: Flow<Unit>,
     paymentReturnEvents: Flow<PaymentReturnRequest>,
-    productRepository: ProductRepository = LocalProductRepository(),
     orderRepository: OrderRepository = GoogleSheetsOrderRepository(),
     orderStatusRepository: OrderStatusRepository = FallbackOrderStatusRepository(
         remoteRepository = RemoteOrderStatusRepository(
@@ -101,22 +96,24 @@ internal fun AppNavigation(
     val currentDestination by navController.currentBackStackEntryAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(adminSession, currentDestination) {
-        if (adminSession == null && currentDestination?.destination?.route in setOf(
-                AppRoutes.ADMIN_PANEL, AppRoutes.ADMIN_ORDERS, AppRoutes.ADMIN_ORDER_DETAIL, AppRoutes.ADMIN_CASH
-            )) {
+        val route = currentDestination?.destination?.route
+        if (adminSession == null && route?.startsWith("admin_") == true && route != AppRoutes.ADMIN_LOGIN) {
             navController.navigateToHome()
         }
     }
     val uiState by appViewModel.uiState
     val transferStorage = remember { SharedPreferencesCartStorage(context) }
     var pendingTransfer by remember { mutableStateOf(transferStorage.pendingOrder()) }
-    LaunchedEffect(currentDestination, pendingTransfer) {
-        val saved = pendingTransfer
-        if (saved != null && currentDestination?.destination?.route in setOf(AppRoutes.HOME, AppRoutes.CART, AppRoutes.ORDER_CONFIRMATION)) {
-            appViewModel.prepareOrder(saved.expectedTotal, saved.items.sumOf { it.quantity }, saved.orderNumber, saved.items, saved.username)
-            if (currentDestination?.destination?.route != AppRoutes.ORDER_CONFIRMATION) {
-                navController.navigate(AppRoutes.ORDER_CONFIRMATION) { launchSingleTop = true }
-            }
+    fun resumeTransfer(request: OrderRequest) {
+        appViewModel.prepareOrder(request.expectedTotal, request.items.sumOf { it.quantity },
+            request.orderNumber, request.items, request.username)
+        navController.navigate(AppRoutes.ORDER_CONFIRMATION) { launchSingleTop = true }
+    }
+    LaunchedEffect(currentDestination) {
+        if (currentDestination?.destination?.route == AppRoutes.ORDER_CONFIRMATION &&
+            uiState.pendingOrderNumber.isBlank()) {
+            val request = pendingTransfer
+            if (request == null) navController.navigateToHome() else resumeTransfer(request)
         }
     }
     var selectedOrderNumber by rememberSaveable { mutableStateOf<String?>(null) }
@@ -129,6 +126,49 @@ internal fun AppNavigation(
         }
     )
     val isConnected = connectivityStatus == ConnectivityStatus.AVAILABLE
+    val adminPrefs = remember { context.getSharedPreferences("admin_options", android.content.Context.MODE_PRIVATE) }
+    val inAdmin = currentDestination?.destination?.route?.startsWith("admin_") == true && adminSession != null
+    var adminList by remember(adminSession) { mutableStateOf<AdminOrdersUiState>(AdminOrdersUiState.Loading) }
+    var refresh by remember { mutableStateOf(0) }
+    val arrivals = remember(adminSession) { OrderArrivalTracker() }
+    LaunchedEffect(inAdmin, adminSession, refresh, isConnected) {
+        if (!inAdmin) return@LaunchedEffect
+        if (!isConnected) {
+            adminList = AdminOrdersUiState.Error
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            adminOrdersRepository.getOrders().fold(
+                onSuccess = { orders ->
+                    adminList = AdminOrdersUiState.Loaded(orders.distinctBy { it.orderNumber }.sortedForDisplay())
+                    val selected = selectedAdminOrder?.orderNumber
+                    if (selected != null) orders.firstOrNull { it.orderNumber == selected }?.let { selectedAdminOrder = it }
+                    if (arrivals.hasNewOrders(orders) && adminPrefs.getBoolean("sound", true)) {
+                        runCatching {
+                            val uri = android.provider.Settings.System.DEFAULT_NOTIFICATION_URI
+                            android.media.RingtoneManager.getRingtone(context, uri)?.play()
+                        }
+                    }
+                },
+                onFailure = { adminList = AdminOrdersUiState.Error }
+            )
+            delay(ADMIN_POLL_INTERVAL_MILLIS)
+        }
+    }
+    var menu by remember { mutableStateOf(ProductCatalog.fallback) }
+    var staleMenu by remember { mutableStateOf(true) }
+    var menuReload by remember { mutableStateOf(0) }
+    val productRepository = remember(menu) { LocalProductRepository(menu) }
+    LaunchedEffect(currentDestination, isConnected, menuReload) {
+        if (currentDestination?.destination?.route !in setOf(AppRoutes.HOME, AppRoutes.ADMIN_PANEL) || !isConnected) return@LaunchedEffect
+        while (isActive) {
+            orderRepository.getMenu().onSuccess {
+                if (it.revision >= menu.revision) menu = it
+                staleMenu = false
+            }.onFailure { staleMenu = true }
+            delay(60_000L)
+        }
+    }
     val checkoutRecoveryPreferences = remember {
         context.getSharedPreferences("checkout_recovery", android.content.Context.MODE_PRIVATE)
     }
@@ -222,8 +262,13 @@ internal fun AppNavigation(
             HomeScreen(
                 isConnected = isConnected,
                 products = productRepository.getProducts(),
-                cartItemCount = CartManager.items.size,
-                onCartClick = { navController.navigate(AppRoutes.CART) },
+                staleMenu = staleMenu,
+                menu = menu,
+                cartItemCount = CartManager.items.sumOf { it.quantity },
+                pendingOrder = pendingTransfer?.orderNumber,
+                onCartClick = {
+                    pendingTransfer?.let { resumeTransfer(it) } ?: navController.navigate(AppRoutes.CART)
+                },
                 onOrderHistoryClick = {
                     navController.navigate(AppRoutes.ORDER_HISTORY) {
                         launchSingleTop = true
@@ -235,7 +280,9 @@ internal fun AppNavigation(
                     }
                 },
                 onProductClick = { product ->
-                    if (productRepository.isCustomizable(product.name)) {
+                    if (CartManager.items.size >= 100) {
+                        Toast.makeText(context, "El carrito ya tiene 100 líneas. Revisa tu pedido.", Toast.LENGTH_LONG).show()
+                    } else if (productRepository.isCustomizable(product.name)) {
                         appViewModel.startNewCustomization(product)
                         navController.navigate(AppRoutes.customize(product.id))
                     } else {
@@ -260,6 +307,16 @@ internal fun AppNavigation(
         composable(AppRoutes.ADMIN_PANEL) {
             AdminDashboardScreen(
                 ordersRepository = adminOrdersRepository,
+                orderState = adminList,
+                menu = if (staleMenu || !isConnected) null else menu,
+                onMenuChange = { updated ->
+                    adminOrdersRepository.updateMenu(updated).onSuccess {
+                        menu = it
+                        menuReload++
+                    }
+                        .onFailure { menuReload++ }
+                },
+                onOpen = { navController.navigate(it) },
                 onOrdersClick = { navController.navigate(AppRoutes.ADMIN_ORDERS) },
                 onCashClick = { navController.navigate(AppRoutes.ADMIN_CASH) },
                 onExit = {
@@ -268,13 +325,33 @@ internal fun AppNavigation(
                 }
             )
         }
+        composable(AppRoutes.ADMIN_SETTINGS) {
+            SettingsScreen(adminOrdersRepository, adminInstallationId, adminPrefs, orderRepository::getMenu) {
+                navController.popBackStack()
+            }
+        }
+        composable(AppRoutes.ADMIN_PRODUCTS) {
+            ProductsScreen(orderRepository::getMenu, adminOrdersRepository::updateMenu,
+                loadSold = { adminOrdersRepository.getReport("day", 0).map { it.products } }
+            ) { navController.popBackStack() }
+        }
         composable(AppRoutes.ADMIN_CASH) {
-            AdminCashScreen(adminOrdersRepository, onBack = { navController.popBackStack() })
+            AdminCashScreen(adminOrdersRepository, onBack = { navController.popBackStack() },
+                onClose = { navController.navigate(AppRoutes.ADMIN_CLOSE) })
+        }
+        composable(AppRoutes.ADMIN_CLOSE) {
+            SalesScreen(adminOrdersRepository, SalesView.CLOSE) { navController.popBackStack() }
+        }
+        composable(AppRoutes.ADMIN_SALES) {
+            SalesScreen(adminOrdersRepository, SalesView.SALES) { navController.popBackStack() }
+        }
+        composable(AppRoutes.ADMIN_REPORTS) {
+            SalesScreen(adminOrdersRepository, SalesView.REPORTS) { navController.popBackStack() }
         }
         composable(AppRoutes.ADMIN_ORDERS) {
             AdminOrdersScreen(
-                ordersRepository = adminOrdersRepository,
-                updatedOrder = selectedAdminOrder,
+                uiState = adminList,
+                onRetry = { refresh++ },
                 onOrderClick = {
                     selectedAdminOrder = it
                     navController.navigate(AppRoutes.ADMIN_ORDER_DETAIL)
@@ -290,7 +367,14 @@ internal fun AppNavigation(
                 AdminOrderDetailScreen(
                     order = order,
                     ordersRepository = adminOrdersRepository,
-                    onOrderUpdated = { selectedAdminOrder = it },
+                    onOrderUpdated = { updated ->
+                        selectedAdminOrder = updated
+                        val loaded = adminList as? AdminOrdersUiState.Loaded
+                        if (loaded != null) adminList = AdminOrdersUiState.Loaded(
+                            loaded.orders.map { if (it.orderNumber == updated.orderNumber) updated else it }.sortedForDisplay()
+                        )
+                        refresh++
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -303,6 +387,7 @@ internal fun AppNavigation(
                 navController.popBackStack()
             } else {
                 CustomizedProductScreen(
+                    menu = menu,
                     product = product,
                     config = customizationConfig,
                     initialCustomization = null,
@@ -331,6 +416,7 @@ internal fun AppNavigation(
                 navController.popBackStack()
             } else {
                 CustomizedProductScreen(
+                    menu = menu,
                     product = product,
                     config = customizationConfig,
                     initialCustomization = cartItem.customization,
@@ -405,7 +491,8 @@ internal fun AppNavigation(
                 onRemoveItem = { index ->
                     CartManager.removeItem(index)
                 },
-                onCheckout = { username ->
+                onCheckout = checkout@{ username ->
+                    pendingTransfer?.let { resumeTransfer(it); return@checkout }
                     val items = CartManager.items.toList()
                     val total = items.sumOf { it.unitPrice * it.quantity }
                     val itemCount = items.sumOf { it.quantity }
@@ -425,9 +512,11 @@ internal fun AppNavigation(
                 },
                 totalPaid = uiState.pendingOrderTotal,
                 totalProducts = uiState.pendingOrderItemCount,
+                waitMinutes = menu.waitMinutes,
                 orderNumber = uiState.pendingOrderNumber,
                 username = uiState.pendingOrderUsername,
                 hasPendingSubmission = pendingTransfer != null,
+                onExit = { navController.navigateToHome() },
                 submitOrder = {
                     runCatching {
                         val pending = uiState
@@ -437,7 +526,7 @@ internal fun AppNavigation(
                             expectedTotal = pending.pendingOrderTotal,
                             username = pending.pendingOrderUsername,
                             fcmToken = if (BuildConfig.FIREBASE_PUSH_ENABLED) {
-                                fcmTokenProvider.getToken().getOrNull()
+                                kotlinx.coroutines.withTimeoutOrNull(5_000L) { fcmTokenProvider.getToken().getOrNull() }
                             } else {
                                 null
                             }
@@ -452,9 +541,8 @@ internal fun AppNavigation(
                                 pendingTransfer = null
                             }
                             if (failure is TransferPriceChanged) {
-                                val updated = request.items.zip(failure.unitPrices) { item, price -> item.copy(unitPrice = price) }
-                                check(updated.size == request.items.size && updated.sumOf { it.unitPrice * it.quantity } == failure.amount)
-                                if (CartManager.items.toList() == request.items) CartManager.updatePrices(failure.unitPrices)
+                                val updated = CartManager.requote(request.items, failure.unitPrices, failure.amount, failure.menu)
+                                failure.menu?.let { menu = it }
                                 appViewModel.prepareOrder(failure.amount, updated.sumOf { it.quantity }, request.orderNumber, updated, request.username)
                             }
                             throw failure
@@ -465,13 +553,17 @@ internal fun AppNavigation(
                                 productsSummary = receipt.products,
                                 quantityTotal = receipt.quantity,
                                 totalPaid = receipt.amount,
-                                estimatedTimeMinutes = receipt.quantity * 5,
+                                estimatedTimeMinutes = receipt.minutes,
                                 username = request.username,
                                 createdAt = System.currentTimeMillis(),
                                 status = OrderStatus.PENDING_REVIEW,
-                                paymentMethod = "transfer"
+                                paymentMethod = "transfer",
+                                notificationKey = request.notificationKey
                             )
                         )
+                        if (BuildConfig.FIREBASE_PUSH_ENABLED) {
+                            com.armatuhandroll.data.notification.OrderTokenSync.schedule(context)
+                        }
                         val remaining = remainingCartItemsAfterPayment(CartManager.items.toList(), request.items)
                         transferStorage.finishPendingOrder(remaining)
                         pendingTransfer = null
@@ -516,7 +608,7 @@ internal fun AppNavigation(
                 isConnected = isConnected,
                 orders = OrderHistoryManager.items,
                 onBack = { navController.popBackStack() },
-                onClearHistory = { OrderHistoryManager.clear() },
+                onClearHistory = { OrderHistoryManager.clearCompleted() },
                 onOrderClick = { order ->
                     selectedOrderNumber = order.orderNumber
                     navController.navigate(AppRoutes.ORDER_DETAIL)
@@ -571,7 +663,7 @@ internal fun AppNavigation(
 
 private fun NavHostController.navigateToHome() {
     navigate(AppRoutes.HOME) {
-        popUpTo(graph.startDestinationId) {
+        popUpTo(AppRoutes.HOME) {
             inclusive = false
         }
         launchSingleTop = true

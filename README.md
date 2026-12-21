@@ -29,8 +29,9 @@ Antes de publicar la nueva versión de Apps Script:
    `/d/` y `/edit` en la URL de Google Sheets. Para pruebas, usa el ID de la
    hoja de prueba.
 2. En **Hoja 1**, reserva L para checkout_flow, M para checkout_fingerprint y
-   N para pending_notifications. En **PAYMENTS**, reserva H para bank_reference.
-   Conserva las filas existentes y deja M y N vacías en los pedidos anteriores.
+   N para pending_notifications y O para notification_key_hash. Conserva las filas
+   existentes y comprueba que O esté libre antes de publicar. En **PAYMENTS**,
+   reserva H para bank_reference. No rellenes claves de pedidos anteriores.
 3. Prueba con una hoja e implementación separadas y datos de prueba. Para dirigir
    Android Studio al servicio de prueba, agrega `armaTestAppsScriptUrl` con su URL
    `/exec` en tu `gradle.properties` local de usuario. Solo afecta a compilaciones
@@ -40,10 +41,43 @@ Antes de publicar la nueva versión de Apps Script:
    Publica el backend y la nueva app de forma coordinada. Los cambios en GitHub
    por sí solos no actualizan el Apps Script que usa la app instalada.
 
-El catálogo de precios y extras del servidor está en `apps-script/Code.gs`.
-Actualízalo junto con `ProductCatalog` e `IngredientCustomization` cuando cambien
-los productos o sus precios. El servidor comprueba que su total coincide con el
-que vio el cliente antes de registrar el pedido.
+El catálogo base se mantiene en `DEFAULT_MENU_` de `apps-script/Code.gs`.
+Gradle lo incluye en la aplicación para cuando no se pueda consultar el menú.
+En **Productos** se guardan precios y disponibilidad en la propiedad
+`STORE_MENU` de cada entorno. El servidor vuelve a calcular el precio y
+solicita otra confirmación si cambió. Si el envío quedó sin respuesta, el
+cliente puede volver al inicio y retomar el mismo pedido. Los reintentos
+conservan la cantidad y el precio originales de una venta ya registrada.
+
+### Operación del local
+
+- El panel consulta los pedidos cada diez segundos mientras está abierto.
+  El primer listado sirve como referencia. Los pedidos nuevos hacen sonar
+  el aviso del dispositivo si está habilitado en **Configuración**.
+- **Pausar pedidos** mantiene el seguimiento de pedidos existentes. El horario
+  diario se interpreta en la zona horaria de la hoja de cálculo y permite
+  cruzar medianoche. Los dos campos vacíos dejan el horario libre.
+  La espera suma cinco minutos por unidad en preparación o aceptada.
+- **Caja** permite registrar el cierre del día y crea la hoja
+  `CIERRES_CAJA` en el primer cierre. Si hay pagos posteriores se puede
+  guardar otro cierre y se conserva el anterior. Cerrar la caja y pausar
+  pedidos son acciones independientes.
+- **Ventas** y **Reportes** muestran pagos confirmados por día, semana desde
+  el lunes o mes calendario. **Guardar en Excel** crea un archivo .xlsx con
+  resumen y detalle. El conteo por producto usa las líneas con nombre y
+  cantidad de los pedidos. Las descripciones antiguas sin ese formato
+  pueden quedar fuera del conteo de unidades.
+- En **Configuración** se pueden agregar y revocar equipos y editar la cuenta.
+  El servidor exige sesión vigente y vuelve a comprobar el PIN. No permite
+  cambiar la cuenta mientras haya pedidos por transferencia en revisión.
+  El primer equipo se registra en `ADMIN_DEVICES` con ID de instalación en
+  A, nombre en B y activo en C. Para imprimir una comanda, abre un pedido
+  pagado en preparación o listo y elige la impresora o la opción PDF de Android.
+- Para probar antes de publicar, ejecuta `node apps-script/Code.test.js`
+  y `gradlew.bat :app:testDebugUnitTest :app:assembleDebug`. Comprueba en
+  el entorno de prueba la creación, el reintento, el pago manual, la entrega,
+  los avisos, los totales y el cierre. Actualiza el código de Apps Script
+  en una versión de la implementación existente para conservar la URL.
 
 Para instalar la app de prueba junto a la habitual, compila con las propiedades
 `-ParmaStandaloneTransferTest=true` y `-ParmaTestAppsScriptUrl=<URL /exec de prueba>`

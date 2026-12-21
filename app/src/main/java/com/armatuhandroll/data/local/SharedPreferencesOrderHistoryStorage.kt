@@ -64,6 +64,7 @@ internal class SharedPreferencesOrderHistoryStorage(
         put(PAYMENT_STATUS, paymentStatus)
         put(PAYMENT_METHOD, paymentMethod)
         put(TRANSFER_PROOF_SENT, transferProofSent)
+        put("notificationKey", notificationKey)
     }
 
     private fun JSONObject.toOrderHistoryItem(): OrderHistoryItem {
@@ -83,7 +84,8 @@ internal class SharedPreferencesOrderHistoryStorage(
             rejectionDetail = optString(REJECTION_DETAIL),
             paymentStatus = optString(PAYMENT_STATUS, "pending"),
             paymentMethod = optString(PAYMENT_METHOD),
-            transferProofSent = optBoolean(TRANSFER_PROOF_SENT)
+            transferProofSent = optBoolean(TRANSFER_PROOF_SENT),
+            notificationKey = optString("notificationKey")
         )
     }
 

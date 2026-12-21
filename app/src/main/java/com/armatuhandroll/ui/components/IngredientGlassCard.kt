@@ -30,7 +30,7 @@ internal fun IngredientGlassCard(
             ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color.Black.copy(alpha = 0.55f)
+            containerColor = Color(0xDD1C1611)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
     ) {

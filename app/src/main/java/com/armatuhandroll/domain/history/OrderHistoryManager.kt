@@ -7,6 +7,7 @@ import com.armatuhandroll.domain.model.OrderHistoryItem
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.model.OrderStatusUpdate
 import com.armatuhandroll.domain.model.canSendTransferProof
+import com.armatuhandroll.domain.model.needsStatusRefresh
 
 internal object OrderHistoryManager {
     private var storage: OrderHistoryStorage? = null
@@ -55,6 +56,12 @@ internal object OrderHistoryManager {
     @Synchronized
     fun updateStatus(orderNumber: String, update: OrderStatusUpdate): Boolean {
         val currentItem = items.firstOrNull { it.orderNumber == orderNumber } ?: return false
+        val terminal = setOf(OrderStatus.DELIVERED, OrderStatus.REJECTED, OrderStatus.CANCELLED)
+        if (currentItem.status in terminal && currentItem.status != update.status) return false
+        if (update.status !in terminal && update.status.ordinal < currentItem.status.ordinal) return false
+        val paymentMethod = if (currentItem.paymentStatus == "confirmed" && update.paymentStatus != "confirmed") {
+            currentItem.paymentMethod
+        } else update.paymentMethod.ifBlank { currentItem.paymentMethod }
         val effectivePaymentStatus = preserveConfirmedPaymentStatus(
             currentItem.paymentStatus,
             update.paymentStatus
@@ -63,7 +70,7 @@ internal object OrderHistoryManager {
             currentItem.rejectionReason == update.rejectionReason &&
             currentItem.rejectionDetail == update.rejectionDetail &&
             currentItem.paymentStatus == effectivePaymentStatus &&
-            currentItem.paymentMethod == update.paymentMethod
+            currentItem.paymentMethod == paymentMethod
         ) return false
 
         records[records.indexOf(currentItem)] = currentItem.copy(
@@ -71,16 +78,18 @@ internal object OrderHistoryManager {
             rejectionReason = update.rejectionReason,
             rejectionDetail = update.rejectionDetail,
             paymentStatus = effectivePaymentStatus,
-            paymentMethod = update.paymentMethod
+            paymentMethod = paymentMethod
         )
         persist()
         return true
     }
 
     @Synchronized
-    fun clear() {
-        records.clear()
-        storage?.clear()
+    fun clearCompleted() {
+        val completed = items.filterNot { it.needsStatusRefresh }.map { it.orderNumber }.toSet()
+        val retained = records.filterNot { it.orderNumber in completed }
+        storage?.save(retained)
+        records.removeAll { it.orderNumber in completed }
     }
 
     private fun persist() {

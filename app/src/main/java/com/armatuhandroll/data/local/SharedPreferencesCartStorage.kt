@@ -49,7 +49,8 @@ internal class SharedPreferencesCartStorage(
         val items = json.getJSONArray("items")
         return OrderRequest(
             json.getString("number"), List(items.length()) { requireNotNull(items.getJSONObject(it).toCartItem()) },
-            json.getInt("total"), json.getString("username"), json.optString("token").ifBlank { null }
+            json.getInt("total"), json.getString("username"), json.optString("token").ifBlank { null },
+            json.optString("notificationKey")
         )
     }
 
@@ -58,6 +59,7 @@ internal class SharedPreferencesCartStorage(
         order.items.forEach { items.put(it.toJson()) }
         val json = JSONObject().put("number", order.orderNumber).put("total", order.expectedTotal)
             .put("username", order.username).put("token", order.fcmToken.orEmpty()).put("items", items)
+            .put("notificationKey", order.notificationKey)
         check(preferences.edit().putString(PENDING_TRANSFER, json.toString()).commit()) { "No se pudo guardar el pedido en el teléfono." }
     }
 
@@ -109,6 +111,9 @@ internal class SharedPreferencesCartStorage(
         put(BASES_KEY, bases.toJsonArray())
         put(VEGETABLES_KEY, vegetables.toJsonArray())
         put(CHARGE_BASE_EXTRAS_KEY, chargeBaseExtras)
+        put("proteinPrice", proteinPrice)
+        put("basePrice", basePrice)
+        put("vegetablePrice", vegetablePrice)
     }
 
     private fun JSONObject.toIngredientCustomization(): IngredientCustomization? = runCatching {
@@ -116,7 +121,10 @@ internal class SharedPreferencesCartStorage(
             proteins = getJSONArray(PROTEINS_KEY).toStringList(),
             bases = getJSONArray(BASES_KEY).toStringList(),
             vegetables = getJSONArray(VEGETABLES_KEY).toStringList(),
-            chargeBaseExtras = getBoolean(CHARGE_BASE_EXTRAS_KEY)
+            chargeBaseExtras = getBoolean(CHARGE_BASE_EXTRAS_KEY),
+            proteinPrice = optInt("proteinPrice", ProductCatalog.fallback.proteinExtra),
+            basePrice = optInt("basePrice", ProductCatalog.fallback.baseExtra),
+            vegetablePrice = optInt("vegetablePrice", ProductCatalog.fallback.vegetableExtra)
         )
     }.getOrNull()
 

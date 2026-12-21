@@ -1,6 +1,7 @@
 package com.armatuhandroll.data.repository
 
 import com.armatuhandroll.BuildConfig
+import com.armatuhandroll.data.local.ProductCatalog
 import com.armatuhandroll.domain.model.BankTransferDetails
 import com.armatuhandroll.domain.model.OrderRequest
 import com.armatuhandroll.domain.model.TransferOrderReceipt
@@ -19,10 +20,18 @@ internal val APPS_SCRIPT_ENDPOINT_URL: String = BuildConfig.APPS_SCRIPT_OVERRIDE
 
 internal class TransferOrderNotSaved(message: String) : IllegalStateException(message)
 
-internal class TransferPriceChanged(val amount: Int, val unitPrices: List<Int>) :
+internal class TransferPriceChanged(val amount: Int, val unitPrices: List<Int>, val menu: ProductCatalog?) :
     IllegalStateException("El total cambió. Revisa el nuevo importe y vuelve a confirmar.")
 
 internal class GoogleSheetsOrderRepository : OrderRepository {
+    override suspend fun getMenu() = withContext(Dispatchers.IO) {
+        runCatching {
+            ProductCatalog.parse(
+                request("$APPS_SCRIPT_ENDPOINT_URL?action=menu").getJSONObject("menu")
+            )
+        }
+    }
+
     override suspend fun sendOrder(order: OrderRequest): Result<TransferOrderReceipt> = withContext(Dispatchers.IO) {
         runCatching {
             val items = JSONArray()
@@ -41,6 +50,7 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
                 .put("expectedTotal", order.expectedTotal)
                 .put("nombre_usuario", order.username.trim())
                 .put("fcm_token", order.fcmToken.orEmpty())
+                .put("notificationKey", order.notificationKey)
             val response = request(APPS_SCRIPT_ENDPOINT_URL, JSONObject()
                 .put("action", "createTransferOrder")
                 .put("order", orderData))
@@ -48,7 +58,8 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
                 response.optString("orderNumber") == order.orderNumber) {
                 "El servicio de pedidos aún no está listo para recibir transferencias."
             }
-            TransferOrderReceipt(response.getInt("amount"), response.getString("products"), response.getInt("quantity"))
+            TransferOrderReceipt(response.getInt("amount"), response.getString("products"), response.getInt("quantity"),
+                response.optInt("minutes", response.getInt("quantity") * 5))
         }
     }
 
@@ -70,6 +81,15 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
             }
         }
 
+    fun updateNotificationToken(token: String, previousToken: String, orders: List<com.armatuhandroll.domain.model.OrderHistoryItem>) {
+        orders.chunked(50).forEach { batch ->
+            val keys = JSONArray()
+            batch.forEach { keys.put(JSONObject().put("number", it.orderNumber).put("key", it.notificationKey)) }
+            request(APPS_SCRIPT_ENDPOINT_URL, JSONObject().put("action", "refreshOrderNotifications")
+                .put("token", token).put("previousToken", previousToken).put("orders", keys))
+        }
+    }
+
     private fun request(url: String, payload: JSONObject? = null): JSONObject {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
@@ -86,7 +106,8 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
             val response = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             if (response.optString("code") == "PRICE_CHANGED") {
                 val prices = response.getJSONArray("unitPrices")
-                throw TransferPriceChanged(response.getInt("amount"), List(prices.length()) { prices.getInt(it) })
+                throw TransferPriceChanged(response.getInt("amount"), List(prices.length()) { prices.getInt(it) },
+                    response.optJSONObject("menu")?.let { ProductCatalog.parse(it) })
             }
             if (response.optString("code") == "ORDER_NOT_SAVED") {
                 throw TransferOrderNotSaved(response.getString("message"))

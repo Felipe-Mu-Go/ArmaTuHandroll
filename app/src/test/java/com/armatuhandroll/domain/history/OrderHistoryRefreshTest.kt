@@ -16,7 +16,10 @@ import org.junit.Test
 internal class OrderHistoryRefreshTest {
     @After
     fun clearHistory() {
-        OrderHistoryManager.clear()
+        OrderHistoryManager.items.toList().forEach {
+            OrderHistoryManager.updateStatus(it.orderNumber, OrderStatus.CANCELLED)
+        }
+        OrderHistoryManager.clearCompleted()
     }
 
     @Test
@@ -40,7 +43,7 @@ internal class OrderHistoryRefreshTest {
             assertEquals("confirmed", refreshed.paymentStatus)
             assertEquals("transfer", refreshed.paymentMethod)
             assertFalse(refreshed.needsStatusRefresh)
-            OrderHistoryManager.clear()
+            OrderHistoryManager.clearCompleted()
         }
     }
 
@@ -112,6 +115,27 @@ internal class OrderHistoryRefreshTest {
         OrderHistoryManager.add(order(paymentStatus = "confirmed"))
 
         assertEquals(listOf(otherOrder, first), OrderHistoryManager.items)
+    }
+
+    @Test
+    fun `clearing history keeps active orders and payments awaiting synchronization`() {
+        OrderHistoryManager.add(order())
+        OrderHistoryManager.add(order().copy(orderNumber = "SYNC", status = OrderStatus.DELIVERED))
+        OrderHistoryManager.add(order("confirmed").copy(orderNumber = "DONE", status = OrderStatus.DELIVERED))
+        OrderHistoryManager.clearCompleted()
+        assertEquals(listOf("SYNC", "PED-TESTFCM"), OrderHistoryManager.items.map { it.orderNumber })
+        OrderHistoryManager.updateStatus("SYNC", OrderStatusUpdate(OrderStatus.DELIVERED, paymentStatus = "confirmed"))
+    }
+
+    @Test
+    fun `late polling cannot undo ready or replace a confirmed payment method`() {
+        val ready = order("confirmed").copy(status = OrderStatus.READY_FOR_PICKUP)
+        OrderHistoryManager.add(ready)
+        assertFalse(OrderHistoryManager.updateStatus(ready.orderNumber,
+            OrderStatusUpdate(OrderStatus.PREPARING, paymentMethod = "webpay")))
+        assertFalse(OrderHistoryManager.updateStatus(ready.orderNumber,
+            OrderStatusUpdate(OrderStatus.READY_FOR_PICKUP)))
+        assertEquals(ready, OrderHistoryManager.items.single())
     }
 
     private fun order(paymentStatus: String = "pending") = OrderHistoryItem(
