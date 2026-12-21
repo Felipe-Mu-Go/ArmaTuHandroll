@@ -92,12 +92,6 @@ internal fun AdminDashboardScreen(
     )
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val comingSoon: () -> Unit = {
-        scope.launch {
-            snackbarHostState.showSnackbar("Disponible en un próximo sprint")
-        }
-        Unit
-    }
 
     AppBackground {
         Scaffold(
@@ -149,7 +143,7 @@ internal fun AdminDashboardScreen(
                 item { DashboardCard("Ventas", "Día, semana y mes", Icons.Default.TrendingUp) { onOpen(AppRoutes.ADMIN_SALES) } }
                 item { DashboardCard("Productos", "Precios y disponibilidad", Icons.Default.Inventory2) { onOpen(AppRoutes.ADMIN_PRODUCTS) } }
                 item { DashboardCard("Reportes", "Historial y Excel", Icons.Default.Assessment) { onOpen(AppRoutes.ADMIN_REPORTS) } }
-                item { DashboardCard("Configuración", "Dispositivo, impresión y acceso", Icons.Default.Settings, comingSoon) }
+                item { DashboardCard("Configuración", "Horario, cuenta y dispositivos", Icons.Default.Settings) { onOpen(AppRoutes.ADMIN_SETTINGS) } }
                 item {
                     Button(
                         onClick = onExit,

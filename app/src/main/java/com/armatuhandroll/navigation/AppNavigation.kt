@@ -323,6 +323,11 @@ internal fun AppNavigation(
                 }
             )
         }
+        composable(AppRoutes.ADMIN_SETTINGS) {
+            SettingsScreen(adminOrdersRepository, adminInstallationId, adminPrefs, orderRepository::getMenu) {
+                navController.popBackStack()
+            }
+        }
         composable(AppRoutes.ADMIN_PRODUCTS) {
             ProductsScreen(orderRepository::getMenu, adminOrdersRepository::updateMenu) { navController.popBackStack() }
         }

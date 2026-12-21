@@ -24,6 +24,11 @@ function doPost(e) {
 
     if (data.action === "signInAdmin") return signInAdmin_(data);
     if (data.action === "signOutAdmin") return signOutAdmin_(data);
+    if (["getSettings", "saveBank", "setDevice"].indexOf(data.action) !== -1) {
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
+      if (data.action === "getSettings") return createJsonResponse(settingsSnapshot_());
+      return changeSettings_(data);
+    }
     if (data.action === "updateMenu") {
       if (!hasAdminSession_(data)) return adminSessionRequired_();
       return updateMenu_(data);
@@ -560,6 +565,93 @@ function equalAdminValues_(expected, actual) {
   return difference === 0;
 }
 
+// Called with the script lock held. Sensitive operations share the sign-in attempt limit.
+function checkAdminPin_(pin, supplied, deviceKey) {
+  var now = Date.now();
+  var properties = PropertiesService.getScriptProperties();
+  var attemptsKey = "admin_attempts_" + deviceKey;
+  var attempts = JSON.parse(properties.getProperty(attemptsKey) || "null");
+  if (!attempts || attempts.until <= now) attempts = { count: 0, until: now + 15 * 60 * 1000 };
+  if (attempts.count >= 5) {
+    return createJsonResponse({ success: false, message: "Demasiados intentos. Espera 15 minutos para volver a ingresar." });
+  }
+  if (!equalAdminValues_(pin, supplied)) {
+    attempts.count++;
+    properties.setProperty(attemptsKey, JSON.stringify(attempts));
+    return createJsonResponse({ success: false, message: "PIN incorrecto" });
+  }
+  properties.deleteProperty(attemptsKey);
+  return null;
+}
+
+function settingsSnapshot_() {
+  var sheet = ordersSpreadsheet_().getSheetByName("ADMIN_DEVICES");
+  var devices = sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues().filter(function(row) {
+    return !!row[0];
+  }).map(function(row) {
+    return {id: String(row[0]), label: String(row[1] || ""), active: String(row[2]).trim().toLowerCase() === "true"};
+  });
+  var account = getTransferAccount_();
+  return {success: true, account: account, devices: devices,
+    revision: sha256_(JSON.stringify([account, devices]))};
+}
+
+function changeSettings_(data) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    if (!hasAdminSession_(data)) return adminSessionRequired_();
+    var properties = PropertiesService.getScriptProperties();
+    var denied = checkAdminPin_(properties.getProperty("ADMIN_PIN"), typeof data.pin === "string" ? data.pin : "",
+      sha256_(data.installationId));
+    if (denied) return denied;
+    var current = settingsSnapshot_();
+    if (data.revision !== current.revision) {
+      return createJsonResponse({success: false, message: "La configuración cambió. Actualiza antes de guardar."});
+    }
+    var book = ordersSpreadsheet_();
+    if (data.action === "setDevice") {
+      var id = data.id;
+      var label = typeof data.label === "string" ? data.label.trim() : "";
+      var sheet = book.getSheetByName("ADMIN_DEVICES");
+      var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues();
+      var matches = [];
+      rows.forEach(function(row, i) { if (String(row[0]) === id) matches.push(i + 2); });
+      if (typeof id !== "string" || !id || id === data.installationId || typeof data.active !== "boolean" ||
+          (!matches.length && (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ||
+            !data.active || !label || label.length > 60))) {
+        return createJsonResponse({success: false, message: "Revisa el ID y el nombre. No puedes quitar tu propio acceso."});
+      }
+      properties.deleteProperty("admin_session_" + sha256_(id));
+      if (!matches.length) sheet.appendRow([id, sheetLiteral_(label), true]);
+      else matches.forEach(function(row) { sheet.getRange(row, 3).setValue(data.active); });
+      SpreadsheetApp.flush();
+    } else if (data.action === "saveBank") {
+      var a = data.account || {};
+      var values = [a.bank, a.accountType, a.accountNumber, a.holder, a.holderRut, a.email];
+      if (!values.every(function(value, i) {
+        return typeof value === "string" && (i === 5 || value.trim()) && value.trim().toUpperCase() !== "CONFIGURAR" &&
+          value.length <= 120 && !/[\u0000-\u001F]/.test(value);
+      }) || (a.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.email))) {
+        return createJsonResponse({success: false, message: "Revisa los datos de la cuenta."});
+      }
+      var orders = book.getSheetByName("Hoja 1");
+      if (orders.getLastRow() > 1 && orders.getRange(2, 1, orders.getLastRow() - 1, 12).getValues().some(function(row) {
+        return row[11] === "transfer_whatsapp" && row[7] === "pending_review";
+      })) {
+        return createJsonResponse({success: false, message: "Hay transferencias en revisión. Resuélvelas antes de cambiar la cuenta."});
+      }
+      properties.setProperties({
+        TRANSFER_BANK: a.bank.trim(), TRANSFER_ACCOUNT_TYPE: a.accountType.trim(), TRANSFER_ACCOUNT_NUMBER: a.accountNumber.trim(),
+        TRANSFER_HOLDER: a.holder.trim(), TRANSFER_HOLDER_RUT: a.holderRut.trim(), TRANSFER_EMAIL: a.email.trim()
+      }, false);
+    }
+    return createJsonResponse(settingsSnapshot_());
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
 function signInAdmin_(data) {
   if (typeof data.installationId !== "string" || !isAdminDeviceAuthorized_(data.installationId)) {
     return createJsonResponse({ success: false, code: "DEVICE_NOT_AUTHORIZED", message: "Dispositivo no autorizado" });
@@ -575,17 +667,11 @@ function signInAdmin_(data) {
     lock.waitLock(10000);
     var now = Date.now();
     var deviceKey = sha256_(data.installationId);
-    var attemptsKey = "admin_attempts_" + deviceKey;
-    var attempts = JSON.parse(properties.getProperty(attemptsKey) || "null");
-    if (!attempts || attempts.until <= now) attempts = { count: 0, until: now + 15 * 60 * 1000 };
-    if (attempts.count >= 5) {
-      return createJsonResponse({ success: false, message: "Demasiados intentos. Espera 15 minutos para volver a ingresar." });
+    if (!isAdminDeviceAuthorized_(data.installationId) || properties.getProperty("ADMIN_PIN") !== pin) {
+      return adminSessionRequired_();
     }
-    if (!equalAdminValues_(pin, supplied)) {
-      attempts.count++;
-      properties.setProperty(attemptsKey, JSON.stringify(attempts));
-      return createJsonResponse({ success: false, message: "PIN incorrecto" });
-    }
+    var denied = checkAdminPin_(pin, supplied, deviceKey);
+    if (denied) return denied;
     var token = Utilities.getUuid() + Utilities.getUuid();
     var expiresAt = now + 8 * 60 * 60 * 1000;
     properties.setProperty("admin_session_" + deviceKey, JSON.stringify({
@@ -593,7 +679,6 @@ function signInAdmin_(data) {
       pinHash: sha256_(pin),
       expiresAt: expiresAt
     }));
-    properties.deleteProperty(attemptsKey);
     return createJsonResponse({ success: true, sessionToken: token, expiresAt: expiresAt });
   } finally {
     if (lock.hasLock()) lock.releaseLock();

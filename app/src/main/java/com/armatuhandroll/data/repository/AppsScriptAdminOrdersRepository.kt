@@ -49,6 +49,16 @@ internal class AppsScriptAdminOrdersRepository(
             .mapCatching { ProductCatalog.parse(it.getJSONObject("menu")) }
     }
 
+    suspend fun getSettings() = execute("getSettings").mapCatching(AdminConfig::parse)
+
+    suspend fun setDevice(device: AdminDevice, revision: String, pin: String) =
+        execute("setDevice", JSONObject().put("id", device.id).put("label", device.label)
+            .put("active", device.active).put("revision", revision).put("pin", pin)).mapCatching(AdminConfig::parse)
+
+    suspend fun saveBank(bank: Map<String, String>, revision: String, pin: String) =
+        execute("saveBank", JSONObject().put("account", JSONObject(bank)).put("revision", revision)
+            .put("pin", pin)).mapCatching(AdminConfig::parse)
+
     suspend fun getReport(period: String, offset: Int) = execute(
         "salesReport", JSONObject().put("period", period).put("offset", offset)
     ).mapCatching { SalesReport.parse(it.getJSONObject("report")) }

@@ -126,6 +126,7 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (name) => scriptProperties[name] || null,
+        setProperties: (values) => Object.assign(scriptProperties, values),
         setProperty: (name, value) => { scriptProperties[name] = value; },
         deleteProperty: (name) => { delete scriptProperties[name]; }
       })
@@ -1267,6 +1268,43 @@ test("daily close guards against late payments and repeats a snapshot only once"
   assert.equal(read().previousClose, true);
   assert.equal(close(read().revision).report.totals.amount, 4500);
   assert.equal(state.sandbox.ordersSpreadsheet_().getSheetByName("CIERRES_CAJA").getLastRow(), 3);
+});
+
+test("settings protect the account, recheck PIN, prevent stale edits and keep pending recipients stable", () => {
+  const state = transferHarness();
+  const installationId = "ADMIN";
+  const pin = state.scriptProperties.ADMIN_PIN;
+  assert.equal(postRaw(state, {action:"getSettings", installationId}).code, "ADMIN_SESSION_REQUIRED");
+  const config = postTransfer(state, {action:"getSettings", installationId});
+  assert.equal(config.devices.length, 2);
+  const save = {action:"saveBank", installationId, pin, revision:config.revision, account:{...config.account, bank:"Otro banco de prueba"}};
+  assert.equal(postTransfer(state, {...save, pin:"00000000"}).success, false);
+  const updated = postTransfer(state, save);
+  assert.equal(updated.account.bank, save.account.bank);
+  assert.equal(postTransfer(state, save).success, false);
+  assert.equal(createTransferOrder(state).success, true);
+  assert.equal(postTransfer(state, {...save, revision:updated.revision, account:config.account}).success, false);
+  assert.equal(state.scriptProperties.TRANSFER_BANK, save.account.bank);
+  assert.equal(verifyTransfer(state).success, true);
+  assert.equal(postTransfer(state, {...save, revision:updated.revision, account:config.account}).success, true);
+});
+
+test("revoking a device invalidates its session even if the device is enabled again", () => {
+  const state = transferHarness();
+  const installationId = "ADMIN", pin = state.scriptProperties.ADMIN_PIN;
+  const config = postTransfer(state, {action:"getSettings", installationId});
+  const id = randomUUID();
+  const edit = {action:"setDevice", installationId, pin, id, label:"Caja", revision:config.revision, active:true};
+  assert.equal(postTransfer(state, {...edit, id:installationId, active:false}).success, false);
+  const added = postTransfer(state, edit);
+  assert.equal(added.devices.length, 3);
+  const session = postRaw(state, {action:"signInAdmin", installationId:id, pin});
+  const list = () => postRaw(state, {action:"listOrders", installationId:id, sessionToken:session.sessionToken});
+  assert.equal(list().success, true);
+  const removed = postTransfer(state, {...edit, revision:added.revision, active:false});
+  assert.equal(list().success, false);
+  assert.equal(postTransfer(state, {...edit, revision:removed.revision}).success, true);
+  assert.equal(list().success, false);
 });
 
 let passed = 0;
