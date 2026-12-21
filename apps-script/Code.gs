@@ -29,6 +29,12 @@ function doPost(e) {
       return updateMenu_(data);
     }
 
+    if (data.action === "salesReport" || data.action === "closeCash") {
+      if (!hasAdminSession_(data)) return adminSessionRequired_();
+      return data.action === "closeCash" ? closeCash_(data) :
+        createJsonResponse({success: true, report: salesReport_(data.period, data.offset)});
+    }
+
     if (data.action === "listOrders" || data.action === "listPayments") {
       if (!hasAdminSession_(data)) return adminSessionRequired_();
       if (data.action === "listOrders") return listOrders_();
@@ -1118,6 +1124,109 @@ function paymentTimestampValue_(value) {
   if (!text) return 0;
   var parsed = Date.parse(text.replace(" ", "T") + (/Z$|[+-]\d\d:?\d\d$/.test(text) ? "" : "Z"));
   return isNaN(parsed) ? 0 : parsed;
+}
+
+function salesRange_(period, offset) {
+  if (!Number.isInteger(offset) || offset > 0 || offset < -3650) throw new Error("Período inválido");
+  var today = new Date(localDate_("yyyy-MM-dd") + "T00:00:00Z");
+  var start = new Date(today.getTime());
+  var end = new Date(today.getTime());
+  if (period === "day") {
+    start.setUTCDate(today.getUTCDate() + offset);
+    end = start;
+  } else if (period === "week") {
+    start.setUTCDate(today.getUTCDate() - (today.getUTCDay() + 6) % 7 + 7 * offset);
+    if (offset < 0) end = new Date(start.getTime() + 6 * 86400000);
+  } else if (period === "month") {
+    start.setUTCDate(1);
+    start.setUTCMonth(start.getUTCMonth() + offset);
+    if (offset < 0) end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0));
+  } else {
+    throw new Error("Período inválido");
+  }
+  return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
+}
+
+function salesReport_(period, offset) {
+  var dates = salesRange_(period, offset);
+  var book = ordersSpreadsheet_();
+  var zone = book.getSpreadsheetTimeZone();
+  var sheet = book.getSheetByName("PAYMENTS");
+  var orders = book.getSheetByName("Hoja 1");
+  var products = createSafeMap_();
+  if (orders.getLastRow() > 1) {
+    orders.getRange(2, 1, orders.getLastRow() - 1, 3).getValues().forEach(function(row) {
+      products[String(row[0]).trim()] = String(row[2] || "");
+    });
+  }
+  var totals = { count: 0, amount: 0, transfer: 0, cash: 0, webpay: 0 };
+  var productCounts = createSafeMap_();
+  var sales = [];
+  var rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues() : [];
+  rows.forEach(function(row) {
+    if (String(row[5]).trim() !== "confirmed") return;
+    var date = row[2] instanceof Date ? Utilities.formatDate(row[2], zone, "yyyy-MM-dd HH:mm:ss") : String(row[2]);
+    var day = date.slice(0, 10);
+    if (day < dates.start || day > dates.end) return;
+    var method = String(row[3]).trim();
+    var number = String(row[1]).trim();
+    var amount = Number(row[4]) || 0;
+    totals.count++;
+    totals.amount += amount;
+    if (["transfer", "cash", "webpay"].indexOf(method) >= 0) totals[method] += amount;
+    var description = products[number] || "";
+    description.split(" | ").forEach(function(line) {
+      var item = line.match(/^(.+?) x(\d+)(?:\s|$)/);
+      if (item) productCounts[item[1]] = (productCounts[item[1]] || 0) + Number(item[2]);
+    });
+    sales.push({ number: number, date: date, method: method, amount: amount, products: description });
+  });
+  sales.sort(function(a, b) { return b.date.localeCompare(a.date); });
+  var report = {
+    start: dates.start, end: dates.end, totals: totals, products: productCounts,
+    sales: sales, revision: sha256_(JSON.stringify([dates, sales])), closedAt: ""
+  };
+  if (period === "day") {
+    var closures = book.getSheetByName("CIERRES_CAJA");
+    if (closures && closures.getLastRow() > 1) {
+      var history = closures.getRange(2, 1, closures.getLastRow() - 1, 3).getValues();
+      for (var i = history.length - 1; i >= 0; i--) {
+        if (history[i][0] !== "D-" + dates.start) continue;
+        if (history[i][1] === report.revision) report.closedAt = String(history[i][2]);
+        else report.previousClose = true;
+        break;
+      }
+    }
+  }
+  return report;
+}
+
+// Record a snapshot. Late payments require another explicit close, never a reset of sales.
+function closeCash_(data) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    if (!hasAdminSession_(data)) return adminSessionRequired_();
+    var report = salesReport_("day", 0);
+    if (report.revision !== data.revision) {
+      return createJsonResponse({success: false, message: "Cambió la caja. Actualiza y revisa los montos."});
+    }
+    if (!report.closedAt) {
+      var book = ordersSpreadsheet_();
+      var sheet = book.getSheetByName("CIERRES_CAJA") || book.insertSheet("CIERRES_CAJA");
+      if (sheet.getLastRow() === 0) {
+        sheet.appendRow(["dia", "revision", "cierre", "pagos", "total", "transferencia", "efectivo", "webpay", "dispositivo"]);
+      }
+      var totals = report.totals;
+      report.closedAt = localDate_("yyyy-MM-dd HH:mm:ss");
+      sheet.appendRow(["D-" + report.start, report.revision, sheetLiteral_(report.closedAt), totals.count,
+        totals.amount, totals.transfer, totals.cash, totals.webpay, sheetLiteral_(data.installationId)]);
+      SpreadsheetApp.flush();
+    }
+    return createJsonResponse({ success: true, report: report });
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
 }
 
 function listPayments_() {

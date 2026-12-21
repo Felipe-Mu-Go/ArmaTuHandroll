@@ -49,6 +49,14 @@ internal class AppsScriptAdminOrdersRepository(
             .mapCatching { ProductCatalog.parse(it.getJSONObject("menu")) }
     }
 
+    suspend fun getReport(period: String, offset: Int) = execute(
+        "salesReport", JSONObject().put("period", period).put("offset", offset)
+    ).mapCatching { SalesReport.parse(it.getJSONObject("report")) }
+
+    suspend fun closeCash(revision: String) = execute(
+        "closeCash", JSONObject().put("revision", revision)
+    ).mapCatching { SalesReport.parse(it.getJSONObject("report")) }
+
     override suspend fun getOrders(): Result<List<AdminOrder>> = execute("listOrders").mapCatching { payload ->
         val orders = payload.getJSONArray("orders")
         List(orders.length()) { orders.getJSONObject(it).toAdminOrder() }

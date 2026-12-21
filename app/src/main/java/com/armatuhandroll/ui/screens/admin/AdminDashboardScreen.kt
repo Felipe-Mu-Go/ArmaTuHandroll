@@ -146,9 +146,9 @@ internal fun AdminDashboardScreen(
                 item { AdminSummaryCards(summary) }
                 item { DashboardCard("Pedidos", "Ver y gestionar pedidos", Icons.Default.ReceiptLong, onOrdersClick) }
                 item { DashboardCard("Caja", "Pagos confirmados del día", Icons.Default.PointOfSale, onCashClick) }
-                item { DashboardCard("Ventas", "Resumen de ventas del día", Icons.Default.TrendingUp, comingSoon) }
+                item { DashboardCard("Ventas", "Día, semana y mes", Icons.Default.TrendingUp) { onOpen(AppRoutes.ADMIN_SALES) } }
                 item { DashboardCard("Productos", "Precios y disponibilidad", Icons.Default.Inventory2) { onOpen(AppRoutes.ADMIN_PRODUCTS) } }
-                item { DashboardCard("Reportes", "Historial y estadísticas", Icons.Default.Assessment, comingSoon) }
+                item { DashboardCard("Reportes", "Historial y Excel", Icons.Default.Assessment) { onOpen(AppRoutes.ADMIN_REPORTS) } }
                 item { DashboardCard("Configuración", "Dispositivo, impresión y acceso", Icons.Default.Settings, comingSoon) }
                 item {
                     Button(

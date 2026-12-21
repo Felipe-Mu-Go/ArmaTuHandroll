@@ -7,6 +7,7 @@ internal object AppRoutes {
     const val ADMIN_PANEL = "admin_panel"
     const val ADMIN_ORDERS = "admin_orders"
     const val ADMIN_ORDER_DETAIL = "admin_order_detail"
+    const val ADMIN_CLOSE = "admin_close"
     const val ADMIN_CASH = "admin_cash"
     const val ADMIN_PRODUCTS = "admin_products"
     const val ADMIN_SETTINGS = "admin_settings"

@@ -30,7 +30,7 @@ import com.armatuhandroll.ui.components.IngredientGlassCard
 import com.armatuhandroll.ui.theme.CreamText
 
 @Composable
-internal fun AdminCashScreen(ordersRepository: AdminOrdersRepository, onBack: () -> Unit) {
+internal fun AdminCashScreen(ordersRepository: AdminOrdersRepository, onBack: () -> Unit, onClose: () -> Unit) {
     var result by remember { mutableStateOf<Result<AdminCashSummary>?>(null) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(ordersRepository, reload) {
@@ -67,6 +67,7 @@ internal fun AdminCashScreen(ordersRepository: AdminOrdersRepository, onBack: ()
                     Text("Pagos: ${summary.count}", color = CreamText)
                 }
             }
+            if (summary != null) item { Button(onClick = onClose) { Text("Revisar cierre diario") } }
             items(summary?.recentPayments.orEmpty()) { payment ->
                 IngredientGlassCard {
                     Text(payment.orderNumber, color = CreamText, fontWeight = FontWeight.Bold)

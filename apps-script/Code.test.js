@@ -83,6 +83,7 @@ function harness({ transactionStatus = "pending", paymentStatus = "pending", mis
   const sheets = { WEBPAY_TRANSACTIONS: transactions, PAYMENTS: payments, "Hoja 1": orders, ADMIN_DEVICES: adminDevices };
   const spreadsheet = {
     getSheetByName: (name) => sheets[name] || null,
+    insertSheet: (name) => (sheets[name] = new FakeSheet([])),
     getSpreadsheetTimeZone: () => "UTC"
   };
   const lockStats = { waits: 0, releases: 0, held: false };
@@ -1231,6 +1232,41 @@ test("daily hours use the business timezone, including shifts crossing midnight"
   assert.equal(changeMenu(state, {start: "25:00", end: "18:00"}).success, false);
   state.sandbox.localDate_ = () => "01:00";
   assert.equal(createTransferOrder(state).code, "ORDER_NOT_SAVED");
+});
+
+test("daily, calendar week and monthly sales include only confirmed payments, with product counts", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  verifyTransfer(state);
+  for (const [date, amount] of [["2026-09-07", 1000], ["2026-09-06", 2500], ["2026-08-31", 500]]) {
+    state.payments.appendRow([date, "OTHER", date, "transfer", amount, "confirmed"]);
+  }
+  state.payments.appendRow(["X", "OTHER", "2026-09-08", "transfer", 10000, "reported"]);
+  const read = (period, offset = 0) => postTransfer(state, {action: "salesReport", installationId: "ADMIN", period, offset}).report;
+  assert.equal(read("day").totals.amount, 3500);
+  assert.equal(read("week").totals.amount, 4500);
+  assert.equal(read("month").totals.amount, 7000);
+  assert.equal(read("month", -1).totals.amount, 500);
+  assert.equal(read("week").products.Handroll, 1);
+  assert.equal(postRaw(state, {action: "salesReport"}).code, "ADMIN_SESSION_REQUIRED");
+});
+
+test("daily close guards against late payments and repeats a snapshot only once", () => {
+  const state = transferHarness();
+  const read = () => postTransfer(state, {action: "salesReport", installationId: "ADMIN", period: "day", offset: 0}).report;
+  const close = revision => postTransfer(state, {action: "closeCash", installationId: "ADMIN", revision});
+  const before = read();
+  createTransferOrder(state);
+  verifyTransfer(state);
+  assert.equal(close(before.revision).success, false);
+  const today = read();
+  assert.ok(close(today.revision).report.closedAt);
+  assert.ok(close(today.revision).report.closedAt);
+  assert.equal(state.sandbox.ordersSpreadsheet_().getSheetByName("CIERRES_CAJA").getLastRow(), 2);
+  state.payments.appendRow(["LATE", "OTHER", "2026-09-08", "transfer", 1000, "confirmed"]);
+  assert.equal(read().previousClose, true);
+  assert.equal(close(read().revision).report.totals.amount, 4500);
+  assert.equal(state.sandbox.ordersSpreadsheet_().getSheetByName("CIERRES_CAJA").getLastRow(), 3);
 });
 
 let passed = 0;

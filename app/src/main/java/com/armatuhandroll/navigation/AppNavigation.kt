@@ -327,7 +327,17 @@ internal fun AppNavigation(
             ProductsScreen(orderRepository::getMenu, adminOrdersRepository::updateMenu) { navController.popBackStack() }
         }
         composable(AppRoutes.ADMIN_CASH) {
-            AdminCashScreen(adminOrdersRepository, onBack = { navController.popBackStack() })
+            AdminCashScreen(adminOrdersRepository, onBack = { navController.popBackStack() },
+                onClose = { navController.navigate(AppRoutes.ADMIN_CLOSE) })
+        }
+        composable(AppRoutes.ADMIN_CLOSE) {
+            SalesScreen(adminOrdersRepository, SalesView.CLOSE) { navController.popBackStack() }
+        }
+        composable(AppRoutes.ADMIN_SALES) {
+            SalesScreen(adminOrdersRepository, SalesView.SALES) { navController.popBackStack() }
+        }
+        composable(AppRoutes.ADMIN_REPORTS) {
+            SalesScreen(adminOrdersRepository, SalesView.REPORTS) { navController.popBackStack() }
         }
         composable(AppRoutes.ADMIN_ORDERS) {
             AdminOrdersScreen(
