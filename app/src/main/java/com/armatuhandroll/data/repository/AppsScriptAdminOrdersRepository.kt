@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONArray
+import com.armatuhandroll.data.local.ProductCatalog
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -32,6 +34,19 @@ internal class AppsScriptAdminOrdersRepository(
         val token = session.value
         session.value = null
         if (token != null) execute("signOutAdmin", JSONObject(), token)
+    }
+
+    suspend fun updateMenu(menu: ProductCatalog): Result<ProductCatalog> {
+        val settings = JSONObject()
+            .put("revision", menu.revision).put("enabled", menu.enabled)
+            .put("start", menu.start).put("end", menu.end)
+            .put("disabledProducts", JSONArray(menu.disabledProducts.toList()))
+            .put("unavailable", JSONArray(menu.unavailable.toList()))
+            .put("prices", JSONObject(menu.products.associate { it.id.toString() to it.price }))
+            .put("proteinExtra", menu.proteinExtra).put("baseExtra", menu.baseExtra)
+            .put("vegetableExtra", menu.vegetableExtra)
+        return execute("updateMenu", JSONObject().put("menu", settings))
+            .mapCatching { ProductCatalog.parse(it.getJSONObject("menu")) }
     }
 
     override suspend fun getOrders(): Result<List<AdminOrder>> = execute("listOrders").mapCatching { payload ->

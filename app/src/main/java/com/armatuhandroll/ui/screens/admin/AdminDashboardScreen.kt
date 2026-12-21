@@ -40,7 +40,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.armatuhandroll.core.util.formatPrice
-import com.armatuhandroll.domain.model.AdminOrder
+import com.armatuhandroll.data.local.ProductCatalog
+import com.armatuhandroll.navigation.AppRoutes
 import com.armatuhandroll.domain.model.OrderStatus
 import com.armatuhandroll.domain.repository.AdminOrdersRepository
 import com.armatuhandroll.ui.AppBackground
@@ -54,20 +55,22 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AdminDashboardScreen(
     ordersRepository: AdminOrdersRepository,
+    orderState: AdminOrdersUiState,
+    menu: ProductCatalog?,
+    onMenuChange: suspend (ProductCatalog) -> Result<ProductCatalog>,
+    onOpen: (String) -> Unit,
     onOrdersClick: () -> Unit,
     onCashClick: () -> Unit,
     onExit: () -> Unit
 ) {
-    var orders by remember { mutableStateOf<List<AdminOrder>?>(null) }
-    var ordersUnavailable by remember { mutableStateOf(false) }
+    val orders = (orderState as? AdminOrdersUiState.Loaded)?.orders
+    val ordersUnavailable = orderState == AdminOrdersUiState.Error
+    var saving by remember { mutableStateOf(false) }
     var confirmedSalesToday by remember { mutableStateOf<Long?>(null) }
     var cashUnavailable by remember { mutableStateOf(false) }
 
     LaunchedEffect(ordersRepository) {
         do {
-            val result = ordersRepository.getOrders()
-            ordersUnavailable = result.isFailure
-            orders = result.getOrNull()
             ordersRepository.getCashSummary().onSuccess {
                 confirmedSalesToday = it.amount
                 cashUnavailable = false
@@ -112,6 +115,31 @@ internal fun AdminDashboardScreen(
                     Text("Arma Tu Handroll", style = MaterialTheme.typography.titleMedium, color = CreamText)
                     Spacer(Modifier.height(8.dp))
                 }
+                item {
+                    IngredientGlassCard {
+                        Text(when {
+                            menu == null -> "Consultando disponibilidad…"
+                            menu.open -> "Local abierto"
+                            menu.enabled -> "Fuera de horario"
+                            else -> "Recepción de pedidos pausada"
+                        }, color = CreamText, fontWeight = FontWeight.Bold)
+                        if (menu != null) {
+                            if (menu.start.isNotEmpty()) Text("Horario de ${menu.start} a ${menu.end}")
+                            Button(enabled = !saving, onClick = {
+                                saving = true
+                                scope.launch {
+                                    val result = onMenuChange(menu.copy(enabled = !menu.enabled))
+                                    saving = false
+                                    result.exceptionOrNull()?.let {
+                                        snackbarHostState.showSnackbar(it.message ?: "No se pudo cambiar la recepción")
+                                    }
+                                }
+                            }) {
+                                Text(if (menu.enabled) "Pausar pedidos" else "Habilitar pedidos")
+                            }
+                        }
+                    }
+                }
                 if (ordersUnavailable) item {
                     Text("No se pudieron actualizar los pedidos. Reintentando…", color = MaterialTheme.colorScheme.error)
                 }
@@ -119,7 +147,7 @@ internal fun AdminDashboardScreen(
                 item { DashboardCard("Pedidos", "Ver y gestionar pedidos", Icons.Default.ReceiptLong, onOrdersClick) }
                 item { DashboardCard("Caja", "Pagos confirmados del día", Icons.Default.PointOfSale, onCashClick) }
                 item { DashboardCard("Ventas", "Resumen de ventas del día", Icons.Default.TrendingUp, comingSoon) }
-                item { DashboardCard("Productos", "Conteo por producto", Icons.Default.Inventory2, comingSoon) }
+                item { DashboardCard("Productos", "Precios y disponibilidad", Icons.Default.Inventory2) { onOpen(AppRoutes.ADMIN_PRODUCTS) } }
                 item { DashboardCard("Reportes", "Historial y estadísticas", Icons.Default.Assessment, comingSoon) }
                 item { DashboardCard("Configuración", "Dispositivo, impresión y acceso", Icons.Default.Settings, comingSoon) }
                 item {

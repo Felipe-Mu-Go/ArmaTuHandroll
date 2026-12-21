@@ -26,6 +26,7 @@ internal fun HomeScreen(
     isConnected: Boolean,
     products: List<Product>,
     staleMenu: Boolean,
+    menu: com.armatuhandroll.data.local.ProductCatalog,
     cartItemCount: Int,
     pendingOrder: String?,
     onCartClick: () -> Unit,
@@ -96,6 +97,16 @@ internal fun HomeScreen(
                     .padding(innerPadding)
             ) {
                 ConnectivityBanner(isConnected = isConnected)
+                if (!staleMenu && isConnected) {
+                    val message = when {
+                        !menu.open -> "Local cerrado · puedes consultar tus pedidos"
+                        menu.waitMinutes > 0 -> "Atendiendo · ${menu.waitMinutes} min de espera más la preparación"
+                        else -> "Recibimos pedidos"
+                    }
+                    Text(message, color = if (menu.open) Color(0xFFA7E3B1) else Color(0xFFFFCF86),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    if (menu.start.isNotBlank()) Text("Horario de ${menu.start} a ${menu.end}", Modifier.padding(horizontal = 16.dp))
+                }
                 if (staleMenu) Text("Menú guardado · verificaremos el precio al confirmar", Modifier.padding(horizontal = 16.dp))
                 if (pendingOrder != null) {
                     Button(onClick = onCartClick, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -115,6 +126,8 @@ internal fun HomeScreen(
                     items(products) { product ->
                         ProductCard(
                             product = product,
+                            available = product.id !in menu.disabledProducts,
+                            open = menu.open,
                             onAdd = { onProductClick(product) }
                         )
                     }

@@ -20,7 +20,9 @@ internal data class ProductCatalog(
     val open: Boolean,
     val unavailable: Set<String>,
     val disabledProducts: Set<Int>,
-    val hours: String,
+    val enabled: Boolean,
+    val start: String,
+    val end: String,
     val waitMinutes: Int
 ) {
     val customizableProductsConfig = products.associate {
@@ -43,7 +45,8 @@ internal data class ProductCatalog(
                 json.getJSONArray("vegetables").strings(), json.getInt("proteinExtra"),
                 json.getInt("baseExtra"), json.getInt("vegetableExtra"), json.optInt("revision"),
                 json.optBoolean("open", true), json.optJSONArray("unavailable")?.strings().orEmpty().toSet(),
-                List(disabled.length()) { disabled.getInt(it) }.toSet(), json.optString("hours"),
+                List(disabled.length()) { disabled.getInt(it) }.toSet(), json.optBoolean("enabled", true),
+                json.optString("start"), json.optString("end"),
                 json.optInt("waitMinutes")
             )
         }

@@ -25,6 +25,7 @@ internal fun OrderConfirmationScreen(
     isConnectionAvailable: () -> Boolean,
     totalPaid: Int,
     totalProducts: Int,
+    waitMinutes: Int,
     orderNumber: String,
     username: String,
     hasPendingSubmission: Boolean,
@@ -32,7 +33,7 @@ internal fun OrderConfirmationScreen(
     submitOrder: suspend () -> Result<Unit>,
     onOrderSaved: () -> Unit
 ) {
-    val estimatedTimeMinutes = totalProducts * 5
+    val estimatedTimeMinutes = totalProducts * 5 + waitMinutes
     val scope = rememberCoroutineScope()
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }

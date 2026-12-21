@@ -64,6 +64,7 @@ import com.armatuhandroll.ui.screens.order.OrderHistoryScreen
 import com.armatuhandroll.ui.util.customizationBackgroundRes
 import com.armatuhandroll.ui.viewmodel.AppViewModel
 import kotlinx.coroutines.delay
+import com.armatuhandroll.ui.screens.admin.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 
@@ -100,9 +101,8 @@ internal fun AppNavigation(
     val currentDestination by navController.currentBackStackEntryAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(adminSession, currentDestination) {
-        if (adminSession == null && currentDestination?.destination?.route in setOf(
-                AppRoutes.ADMIN_PANEL, AppRoutes.ADMIN_ORDERS, AppRoutes.ADMIN_ORDER_DETAIL, AppRoutes.ADMIN_CASH
-            )) {
+        val route = currentDestination?.destination?.route
+        if (adminSession == null && route?.startsWith("admin_") == true && route != AppRoutes.ADMIN_LOGIN) {
             navController.navigateToHome()
         }
     }
@@ -131,11 +131,39 @@ internal fun AppNavigation(
         }
     )
     val isConnected = connectivityStatus == ConnectivityStatus.AVAILABLE
+    val adminPrefs = remember { context.getSharedPreferences("admin_options", android.content.Context.MODE_PRIVATE) }
+    val inAdmin = currentDestination?.destination?.route?.startsWith("admin_") == true && adminSession != null
+    var adminList by remember(adminSession) { mutableStateOf<AdminOrdersUiState>(AdminOrdersUiState.Loading) }
+    var refresh by remember { mutableStateOf(0) }
+    val arrivals = remember(adminSession) { OrderArrivalTracker() }
+    LaunchedEffect(inAdmin, adminSession, refresh, isConnected) {
+        if (!inAdmin) return@LaunchedEffect
+        if (!isConnected) {
+            adminList = AdminOrdersUiState.Error
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            adminOrdersRepository.getOrders().fold(
+                onSuccess = { orders ->
+                    adminList = AdminOrdersUiState.Loaded(orders.sortedForDisplay())
+                    if (arrivals.hasNewOrders(orders) && adminPrefs.getBoolean("sound", true)) {
+                        runCatching {
+                            val uri = android.provider.Settings.System.DEFAULT_NOTIFICATION_URI
+                            android.media.RingtoneManager.getRingtone(context, uri)?.play()
+                        }
+                    }
+                },
+                onFailure = { adminList = AdminOrdersUiState.Error }
+            )
+            delay(ADMIN_POLL_INTERVAL_MILLIS)
+        }
+    }
     var menu by remember { mutableStateOf(ProductCatalog.fallback) }
-    var staleMenu by remember { mutableStateOf(false) }
+    var staleMenu by remember { mutableStateOf(true) }
+    var menuReload by remember { mutableStateOf(0) }
     val productRepository = remember(menu) { LocalProductRepository(menu) }
-    LaunchedEffect(currentDestination, isConnected) {
-        if (currentDestination?.destination?.route != AppRoutes.HOME || !isConnected) return@LaunchedEffect
+    LaunchedEffect(currentDestination, isConnected, menuReload) {
+        if (currentDestination?.destination?.route !in setOf(AppRoutes.HOME, AppRoutes.ADMIN_PANEL) || !isConnected) return@LaunchedEffect
         while (isActive) {
             orderRepository.getMenu().onSuccess {
                 menu = it
@@ -238,6 +266,7 @@ internal fun AppNavigation(
                 isConnected = isConnected,
                 products = productRepository.getProducts(),
                 staleMenu = staleMenu,
+                menu = menu,
                 cartItemCount = CartManager.items.size,
                 pendingOrder = pendingTransfer?.orderNumber,
                 onCartClick = {
@@ -279,6 +308,13 @@ internal fun AppNavigation(
         composable(AppRoutes.ADMIN_PANEL) {
             AdminDashboardScreen(
                 ordersRepository = adminOrdersRepository,
+                orderState = adminList,
+                menu = if (staleMenu || !isConnected) null else menu,
+                onMenuChange = { updated ->
+                    adminOrdersRepository.updateMenu(updated).onSuccess { menu = it }
+                        .onFailure { menuReload++ }
+                },
+                onOpen = { navController.navigate(it) },
                 onOrdersClick = { navController.navigate(AppRoutes.ADMIN_ORDERS) },
                 onCashClick = { navController.navigate(AppRoutes.ADMIN_CASH) },
                 onExit = {
@@ -287,13 +323,16 @@ internal fun AppNavigation(
                 }
             )
         }
+        composable(AppRoutes.ADMIN_PRODUCTS) {
+            ProductsScreen(orderRepository::getMenu, adminOrdersRepository::updateMenu) { navController.popBackStack() }
+        }
         composable(AppRoutes.ADMIN_CASH) {
             AdminCashScreen(adminOrdersRepository, onBack = { navController.popBackStack() })
         }
         composable(AppRoutes.ADMIN_ORDERS) {
             AdminOrdersScreen(
-                ordersRepository = adminOrdersRepository,
-                updatedOrder = selectedAdminOrder,
+                uiState = adminList,
+                onRetry = { refresh++ },
                 onOrderClick = {
                     selectedAdminOrder = it
                     navController.navigate(AppRoutes.ADMIN_ORDER_DETAIL)
@@ -309,7 +348,14 @@ internal fun AppNavigation(
                 AdminOrderDetailScreen(
                     order = order,
                     ordersRepository = adminOrdersRepository,
-                    onOrderUpdated = { selectedAdminOrder = it },
+                    onOrderUpdated = { updated ->
+                        selectedAdminOrder = updated
+                        val loaded = adminList as? AdminOrdersUiState.Loaded
+                        if (loaded != null) adminList = AdminOrdersUiState.Loaded(
+                            loaded.orders.map { if (it.orderNumber == updated.orderNumber) updated else it }.sortedForDisplay()
+                        )
+                        refresh++
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -447,6 +493,7 @@ internal fun AppNavigation(
                 },
                 totalPaid = uiState.pendingOrderTotal,
                 totalProducts = uiState.pendingOrderItemCount,
+                waitMinutes = menu.waitMinutes,
                 orderNumber = uiState.pendingOrderNumber,
                 username = uiState.pendingOrderUsername,
                 hasPendingSubmission = pendingTransfer != null,
@@ -488,7 +535,7 @@ internal fun AppNavigation(
                                 productsSummary = receipt.products,
                                 quantityTotal = receipt.quantity,
                                 totalPaid = receipt.amount,
-                                estimatedTimeMinutes = receipt.quantity * 5,
+                                estimatedTimeMinutes = receipt.minutes,
                                 username = request.username,
                                 createdAt = System.currentTimeMillis(),
                                 status = OrderStatus.PENDING_REVIEW,

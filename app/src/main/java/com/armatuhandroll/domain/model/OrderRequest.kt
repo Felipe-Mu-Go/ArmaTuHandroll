@@ -12,5 +12,6 @@ internal data class OrderRequest(
 internal data class TransferOrderReceipt(
     val amount: Int,
     val products: String,
-    val quantity: Int
+    val quantity: Int,
+    val minutes: Int
 )

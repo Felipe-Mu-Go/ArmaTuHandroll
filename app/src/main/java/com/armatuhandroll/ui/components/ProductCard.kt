@@ -25,7 +25,7 @@ import com.armatuhandroll.domain.model.Product
 import com.armatuhandroll.core.util.formatPrice
 
 @Composable
-internal fun ProductCard(product: Product, onAdd: () -> Unit) {
+internal fun ProductCard(product: Product, available: Boolean, open: Boolean, onAdd: () -> Unit) {
     Card(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0x995A4636)),
@@ -56,6 +56,7 @@ internal fun ProductCard(product: Product, onAdd: () -> Unit) {
             Spacer(modifier = Modifier.height(18.dp))
             Button(
                 onClick = onAdd,
+                enabled = open && available,
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 52.dp),
@@ -66,7 +67,11 @@ internal fun ProductCard(product: Product, onAdd: () -> Unit) {
                 )
             ) {
                 Text(
-                    text = "Elegir ingredientes",
+                    text = when {
+                        !available -> "Agotado"
+                        !open -> "Local cerrado"
+                        else -> "Elegir ingredientes"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )

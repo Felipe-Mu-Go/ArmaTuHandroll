@@ -1191,6 +1191,48 @@ test("notification rotation requires the per-order key or possession of a legacy
   assert.equal(state.orders.rows[2][14], state.sandbox.sha256_(key));
 });
 
+function changeMenu(state, overrides = {}) {
+  const menu = JSON.parse(state.sandbox.doGet({parameter: {action: "menu"}}).text).menu;
+  menu.prices = Object.fromEntries(menu.products.map(product => [product.id, product.price]));
+  return postTransfer(state, { action: "updateMenu", installationId: "ADMIN", menu: {...menu, ...overrides} });
+}
+
+test("closing stops new orders, keeps retries, and allows preparing accepted transfers", () => {
+  const state = transferHarness();
+  assert.equal(createTransferOrder(state).minutes, 5);
+  assert.equal(postRaw(state, {action: "updateMenu", menu: {enabled: false}}).code, "ADMIN_SESSION_REQUIRED");
+  assert.equal(changeMenu(state, {enabled: false}).menu.open, false);
+  assert.equal(createTransferOrder(state, "PED-OTHER").code, "ORDER_NOT_SAVED");
+  assert.equal(createTransferOrder(state).amount, 3500);
+  assert.equal(verifyTransfer(state).status, "preparing");
+  assert.equal(changeMenu(state, {enabled: true}).menu.open, true);
+  assert.equal(createTransferOrder(state, "PED-OTHER").minutes, 10);
+  assert.equal(state.orders.appendedRows.length, 2);
+});
+
+test("stock and new pricing apply only to new orders and cannot overwrite a newer revision", () => {
+  const state = transferHarness();
+  assert.equal(createTransferOrder(state).success, true);
+  assert.equal(changeMenu(state, {unavailable: ["Pollo"]}).success, true);
+  assert.equal(changeMenu(state, {revision: 0}).success, false);
+  assert.equal(createTransferOrder(state, "PED-STOCK").code, "ORDER_NOT_SAVED");
+  assert.equal(changeMenu(state, {disabledProducts: [1], unavailable: []}).success, true);
+  assert.equal(createTransferOrder(state, "PED-STOCK").code, "ORDER_NOT_SAVED");
+  assert.equal(changeMenu(state, {disabledProducts: [], prices: {1:4500, 2:5500, 3:5000, 4:6500}}).success, true);
+  assert.equal(createTransferOrder(state, "PED-STOCK").amount, 4500);
+  assert.equal(createTransferOrder(state).amount, 3500);
+});
+
+test("daily hours use the business timezone, including shifts crossing midnight", () => {
+  const state = transferHarness();
+  state.sandbox.localDate_ = () => "00:30";
+  assert.equal(changeMenu(state, {start: "12:00", end: "20:00"}).menu.open, false);
+  assert.equal(changeMenu(state, {start: "21:00", end: "01:00"}).menu.open, true);
+  assert.equal(changeMenu(state, {start: "25:00", end: "18:00"}).success, false);
+  state.sandbox.localDate_ = () => "01:00";
+  assert.equal(createTransferOrder(state).code, "ORDER_NOT_SAVED");
+});
+
 let passed = 0;
 for (const { name, operation } of tests) {
   try {

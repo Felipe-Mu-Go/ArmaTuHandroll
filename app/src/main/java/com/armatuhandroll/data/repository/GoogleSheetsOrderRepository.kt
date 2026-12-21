@@ -57,7 +57,8 @@ internal class GoogleSheetsOrderRepository : OrderRepository {
                 response.optString("orderNumber") == order.orderNumber) {
                 "El servicio de pedidos aún no está listo para recibir transferencias."
             }
-            TransferOrderReceipt(response.getInt("amount"), response.getString("products"), response.getInt("quantity"))
+            TransferOrderReceipt(response.getInt("amount"), response.getString("products"), response.getInt("quantity"),
+                response.optInt("minutes", response.getInt("quantity") * 5))
         }
     }
 
