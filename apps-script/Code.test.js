@@ -427,9 +427,9 @@ test("listOrders performs the same local repair as client polling", () => {
 test("administrative acceptance repairs Webpay before checking payment", () => {
   const state = harness({ transactionStatus: "confirmed", paymentStatus: "pending" });
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
-  const response = JSON.parse(state.sandbox.updateOrderStatus_({
-    installationId: "admin", orderNumber: "ORDER-1", newStatus: "accepted"
-  }).text);
+  const response = postTransfer(state, {
+    action: "updateOrderStatus", installationId: "ADMIN", orderNumber: "ORDER-1", newStatus: "accepted"
+  });
   assert.equal(response.success, true);
   assert.equal(state.payments.rows[1][5], "confirmed");
   assert.equal(state.sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Hoja 1").rows[1][7], "accepted");
@@ -700,9 +700,9 @@ test("ambiguous Webpay resolved as authorized blocks cash registration", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   const calls = authorizedStatus(state);
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.equal(calls(), 1);
   assert.equal(state.payments.rows.length, 2);
@@ -722,9 +722,9 @@ test("ambiguous Webpay resolved as authorized blocks order rejection", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   const calls = authorizedStatus(state);
-  const response = JSON.parse(state.sandbox.rejectOrder_({
-    installationId: "admin", orderNumber: "ORDER-1", reason: "store_closed"
-  }).text);
+  const response = postTransfer(state, {
+    action: "rejectOrder", installationId: "ADMIN", orderNumber: "ORDER-1", reason: "store_closed"
+  });
   assert.equal(response.success, false);
   assert.equal(calls(), 1);
   assert.equal(state.sandbox.SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Hoja 1").rows[1][7], "pending_review");
@@ -734,9 +734,9 @@ test("definitively failed Webpay allows cash registration", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   state.sandbox.webpayFetch_ = () => ({ code: 200, body: { status: "FAILED" } });
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, true);
   assert.equal(state.payments.rows.at(-1)[5], "confirmed");
 });
@@ -745,9 +745,9 @@ test("unresolved Webpay status blocks irreversible payment changes", () => {
   const state = harness();
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   state.sandbox.webpayFetch_ = () => { throw new Error("status unavailable"); };
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.deepEqual(statuses(state), ["pending", "pending"]);
   assert.equal(state.payments.rows.length, 2);
@@ -758,9 +758,9 @@ test("local confirmation blocks irreversible change without status GET", () => {
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   let remoteCalls = 0;
   state.sandbox.webpayFetch_ = () => { remoteCalls += 1; };
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.equal(remoteCalls, 0);
 });
@@ -773,9 +773,9 @@ test("confirmed attempt among multiple attempts blocks irreversible change witho
   state.sandbox.isAdminDeviceAuthorized_ = () => true;
   let remoteCalls = 0;
   state.sandbox.webpayFetch_ = () => { remoteCalls += 1; };
-  const response = JSON.parse(state.sandbox.registerPayment_({
-    installationId: "admin", orderNumber: "ORDER-1", paymentMethod: "cash"
-  }).text);
+  const response = postTransfer(state, {
+    action: "registerPayment", installationId: "ADMIN", orderNumber: "ORDER-1", paymentMethod: "cash"
+  });
   assert.equal(response.success, false);
   assert.equal(remoteCalls, 0);
   assert.equal(state.payments.rows[1][5], "confirmed");
@@ -1119,7 +1119,7 @@ test("active orders survive the recent history limit", () => {
 test("a retried transfer survives a price change while unsubmitted carts require a new confirmation", () => {
   const state = transferHarness();
   assert.equal(createTransferOrder(state).amount, 3500);
-  state.sandbox.TRANSFER_CATALOG_[1].price = 4500;
+  state.sandbox.DEFAULT_MENU_.products[0].price = 4500;
   assert.equal(createTransferOrder(state).amount, 3500);
   const newNumber = "PED-22222";
   const quote = createTransferOrder(state, newNumber);
@@ -1305,6 +1305,39 @@ test("revoking a device invalidates its session even if the device is enabled ag
   assert.equal(list().success, false);
   assert.equal(postTransfer(state, {...edit, revision:removed.revision}).success, true);
   assert.equal(list().success, false);
+});
+
+test("cart limits and updated extra prices require explicit customer reconfirmation", () => {
+  const state = transferHarness();
+  const item = {productId:1, quantity:100, proteins:["Pollo", "Carne"], bases:[], vegetables:[]};
+  assert.equal(createTransferOrder(state, "PED-LIMIT", {items:[{...item, quantity:101}]}).code, "ORDER_NOT_SAVED");
+  assert.equal(createTransferOrder(state, "PED-LIMIT", {items:Array(101).fill(item)}).code, "ORDER_NOT_SAVED");
+  assert.equal(changeMenu(state, {proteinExtra:1500}).success, true);
+  const newPrice = createTransferOrder(state, "PED-LIMIT", {items:[item], expectedTotal:450000});
+  assert.equal(newPrice.code, "PRICE_CHANGED");
+  assert.equal(newPrice.amount, 500000);
+  assert.equal(newPrice.menu.proteinExtra, 1500);
+  assert.equal(state.orders.writes, 0);
+  assert.equal(createTransferOrder(state, "PED-LIMIT", {items:[item], expectedTotal:newPrice.amount}).success, true);
+});
+
+test("an admin session revoked while waiting for the order lock cannot confirm a transfer", () => {
+  const state = transferHarness();
+  createTransferOrder(state);
+  assert.equal(postTransfer(state, {action:"listOrders", installationId:"ADMIN"}).success, true);
+  const getLock = state.sandbox.LockService.getScriptLock;
+  state.sandbox.LockService.getScriptLock = () => {
+    const lock = getLock();
+    const wait = lock.waitLock;
+    lock.waitLock = () => {
+      wait();
+      state.adminDevices.rows[1][2] = false;
+    };
+    return lock;
+  };
+  assert.equal(verifyTransfer(state).code, "ADMIN_SESSION_REQUIRED");
+  assert.equal(state.payments.appendedRows.length, 0);
+  assert.equal(state.orders.rows[2][7], "pending_review");
 });
 
 let passed = 0;

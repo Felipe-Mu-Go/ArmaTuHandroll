@@ -47,7 +47,8 @@ internal class OrderTokenSync : JobService() {
             if (!BuildConfig.FIREBASE_PUSH_ENABLED) return
             val job = JobInfo.Builder(721, ComponentName(context, OrderTokenSync::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build()
-            context.getSystemService(JobScheduler::class.java).schedule(job)
+            // A system job limit must never block checkout or prevent saving the cart.
+            runCatching { context.getSystemService(JobScheduler::class.java)?.schedule(job) }
         }
     }
 }

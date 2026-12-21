@@ -199,6 +199,9 @@ private fun OrderHistoryCard(order: OrderHistoryItem, onClick: () -> Unit) {
             fontWeight = FontWeight.Bold,
             color = Color(0xFFFFC857)
         )
+        if (order.status == OrderStatus.PENDING_REVIEW && order.transferProofSent && order.paymentStatus == "pending") {
+            Text("Comprobante enviado · esperando verificación", color = Color(0xFFFFC857))
+        }
         when (order.paymentStatus) {
             "reported" -> Text("Transferencia informada\nEsperando verificación", color = Color(0xFFFFC857), fontWeight = FontWeight.Bold)
             "confirmed" -> Text("Pago confirmado", color = Color(0xFF8BF6A0), fontWeight = FontWeight.Bold)

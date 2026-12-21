@@ -137,7 +137,7 @@ internal fun SalesScreen(repository: AppsScriptAdminOrdersRepository, view: Sale
     if (confirm && data != null) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("¿Registrar el cierre?") },
-        text = { Text("Se guardarán ${data.sales.size} pagos por ${formatPrice(data.amount)} del ${data.start}. Si entran más pagos hoy, podrás actualizar el cierre. Para pausar los pedidos, usa el panel.") },
+        text = { Text("Total del ${data.start}  ·  ${formatPrice(data.amount)}. Pagos confirmados  ·  ${data.sales.size}. Si entran más pagos hoy, podrás actualizar el cierre. Para pausar los pedidos, usa el panel.") },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } },
         confirmButton = {
             Button(onClick = {

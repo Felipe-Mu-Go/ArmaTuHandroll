@@ -49,11 +49,6 @@ import com.armatuhandroll.domain.repository.OrderRepository
 import com.armatuhandroll.domain.repository.OrderStatusRepository
 import com.armatuhandroll.data.local.ProductCatalog
 import com.armatuhandroll.ui.screens.cart.CartScreen
-import com.armatuhandroll.ui.screens.admin.AdminLoginScreen
-import com.armatuhandroll.ui.screens.admin.AdminDashboardScreen
-import com.armatuhandroll.ui.screens.admin.AdminOrdersScreen
-import com.armatuhandroll.ui.screens.admin.AdminOrderDetailScreen
-import com.armatuhandroll.ui.screens.admin.AdminCashScreen
 import com.armatuhandroll.domain.model.AdminOrder
 import com.armatuhandroll.ui.screens.customization.CustomizedProductScreen
 import com.armatuhandroll.ui.screens.customization.CustomizedProductSummaryScreen
@@ -145,7 +140,9 @@ internal fun AppNavigation(
         while (isActive) {
             adminOrdersRepository.getOrders().fold(
                 onSuccess = { orders ->
-                    adminList = AdminOrdersUiState.Loaded(orders.sortedForDisplay())
+                    adminList = AdminOrdersUiState.Loaded(orders.distinctBy { it.orderNumber }.sortedForDisplay())
+                    val selected = selectedAdminOrder?.orderNumber
+                    if (selected != null) orders.firstOrNull { it.orderNumber == selected }?.let { selectedAdminOrder = it }
                     if (arrivals.hasNewOrders(orders) && adminPrefs.getBoolean("sound", true)) {
                         runCatching {
                             val uri = android.provider.Settings.System.DEFAULT_NOTIFICATION_URI
@@ -166,7 +163,7 @@ internal fun AppNavigation(
         if (currentDestination?.destination?.route !in setOf(AppRoutes.HOME, AppRoutes.ADMIN_PANEL) || !isConnected) return@LaunchedEffect
         while (isActive) {
             orderRepository.getMenu().onSuccess {
-                menu = it
+                if (it.revision >= menu.revision) menu = it
                 staleMenu = false
             }.onFailure { staleMenu = true }
             delay(60_000L)
@@ -267,7 +264,7 @@ internal fun AppNavigation(
                 products = productRepository.getProducts(),
                 staleMenu = staleMenu,
                 menu = menu,
-                cartItemCount = CartManager.items.size,
+                cartItemCount = CartManager.items.sumOf { it.quantity },
                 pendingOrder = pendingTransfer?.orderNumber,
                 onCartClick = {
                     pendingTransfer?.let { resumeTransfer(it) } ?: navController.navigate(AppRoutes.CART)
@@ -283,7 +280,9 @@ internal fun AppNavigation(
                     }
                 },
                 onProductClick = { product ->
-                    if (productRepository.isCustomizable(product.name)) {
+                    if (CartManager.items.size >= 100) {
+                        Toast.makeText(context, "El carrito ya tiene 100 líneas. Revisa tu pedido.", Toast.LENGTH_LONG).show()
+                    } else if (productRepository.isCustomizable(product.name)) {
                         appViewModel.startNewCustomization(product)
                         navController.navigate(AppRoutes.customize(product.id))
                     } else {
@@ -311,7 +310,10 @@ internal fun AppNavigation(
                 orderState = adminList,
                 menu = if (staleMenu || !isConnected) null else menu,
                 onMenuChange = { updated ->
-                    adminOrdersRepository.updateMenu(updated).onSuccess { menu = it }
+                    adminOrdersRepository.updateMenu(updated).onSuccess {
+                        menu = it
+                        menuReload++
+                    }
                         .onFailure { menuReload++ }
                 },
                 onOpen = { navController.navigate(it) },
@@ -329,7 +331,9 @@ internal fun AppNavigation(
             }
         }
         composable(AppRoutes.ADMIN_PRODUCTS) {
-            ProductsScreen(orderRepository::getMenu, adminOrdersRepository::updateMenu) { navController.popBackStack() }
+            ProductsScreen(orderRepository::getMenu, adminOrdersRepository::updateMenu,
+                loadSold = { adminOrdersRepository.getReport("day", 0).map { it.products } }
+            ) { navController.popBackStack() }
         }
         composable(AppRoutes.ADMIN_CASH) {
             AdminCashScreen(adminOrdersRepository, onBack = { navController.popBackStack() },
@@ -537,9 +541,8 @@ internal fun AppNavigation(
                                 pendingTransfer = null
                             }
                             if (failure is TransferPriceChanged) {
-                                val updated = request.items.zip(failure.unitPrices) { item, price -> item.copy(unitPrice = price) }
-                                check(updated.size == request.items.size && updated.sumOf { it.unitPrice * it.quantity } == failure.amount)
-                                if (CartManager.items.toList() == request.items) CartManager.updatePrices(failure.unitPrices)
+                                val updated = CartManager.requote(request.items, failure.unitPrices, failure.amount, failure.menu)
+                                failure.menu?.let { menu = it }
                                 appViewModel.prepareOrder(failure.amount, updated.sumOf { it.quantity }, request.orderNumber, updated, request.username)
                             }
                             throw failure

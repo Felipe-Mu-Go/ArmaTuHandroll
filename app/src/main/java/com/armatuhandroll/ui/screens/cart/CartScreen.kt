@@ -2,6 +2,8 @@ package com.armatuhandroll.ui.screens.cart
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,10 +46,10 @@ internal fun CartScreen(
                         titleContentColor = Color.White,
                         navigationIconContentColor = Color.White
                     ),
-                    title = { Text("Carrito de compra 🛍️", style = MaterialTheme.typography.titleLarge) },
+                    title = { Text("Tu carrito", style = MaterialTheme.typography.titleLarge) },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
-                            Text("⬅️")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver")
                         }
                     }
                 )
@@ -110,9 +112,7 @@ internal fun CartScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
                     IngredientGlassCard(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
-                        Text("Subtotal: ${formatPrice(total)}", style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("Total general: ${formatPrice(total)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Total: ${formatPrice(total)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
                     PrimaryActionButton(
                         text = if (cartItems.size > 100 || cartItems.any { it.quantity !in 1..100 })

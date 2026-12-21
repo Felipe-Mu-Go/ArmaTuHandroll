@@ -2,6 +2,7 @@ package com.armatuhandroll.domain.cart
 
 import androidx.compose.runtime.mutableStateListOf
 import com.armatuhandroll.core.util.formatPrice
+import com.armatuhandroll.data.local.ProductCatalog
 import com.armatuhandroll.domain.model.CartItem
 import com.armatuhandroll.domain.model.IngredientCustomization
 import com.armatuhandroll.domain.model.Product
@@ -89,10 +90,26 @@ internal object CartManager {
         }
     }
 
-    fun updatePrices(prices: List<Int>) {
-        require(prices.size == items.size)
-        items.indices.forEach { index -> items[index] = items[index].copy(unitPrice = prices[index]) }
-        persist()
+    fun requote(original: List<CartItem>, prices: List<Int>, total: Int, menu: ProductCatalog?): List<CartItem> {
+        require(prices.size == original.size && prices.all { it > 0 })
+        val updated = original.zip(prices) { item, price ->
+            val product = menu?.products?.find { it.id == item.productId }
+            if (item.customization == null || product == null) item.copy(unitPrice = price)
+            else {
+                val options = item.customization.copy(
+                    proteinPrice = menu.proteinExtra, basePrice = menu.baseExtra, vegetablePrice = menu.vegetableExtra,
+                    chargeBaseExtras = product.chargesExtraBases
+                )
+                customizedCartItem(product, options, item.quantity, item.fixedIngredients).also { check(it.unitPrice == price) }
+            }
+        }
+        check(updated.sumOf { it.unitPrice.toLong() * it.quantity } == total.toLong())
+        if (items.toList() == original) {
+            items.clear()
+            items.addAll(updated)
+            persist()
+        }
+        return updated
     }
 
     fun reload() {

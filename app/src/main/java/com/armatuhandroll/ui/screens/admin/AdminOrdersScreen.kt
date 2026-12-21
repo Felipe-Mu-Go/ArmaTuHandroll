@@ -108,13 +108,18 @@ private fun OrderCard(order: AdminOrder, onClick: (AdminOrder) -> Unit) {
     IngredientGlassCard(modifier = Modifier.clickable { onClick(order) }) {
         Text(order.orderNumber, color = CreamText, style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold)
+        Text(order.status.displayName, color = when (order.status) {
+            OrderStatus.PENDING_REVIEW -> Color(0xFFFFCE7F)
+            OrderStatus.PREPARING -> Color(0xFF9CD6FF)
+            OrderStatus.READY_FOR_PICKUP -> Color(0xFFAAE8B5)
+            else -> CreamText
+        }, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 4.dp))
         Text("Cliente: ${order.customerName}", color = CreamText)
         Text("Fecha: ${order.dateTime}", color = CreamText)
         Text("Productos: ${order.products}", color = CreamText)
         Text("Cantidad: ${order.totalQuantity}", color = CreamText)
         Text("Total: ${formatPrice(order.totalPaid)}", color = CreamText)
         Text("Tiempo estimado: ${order.estimatedTime}", color = CreamText)
-        Text("Estado: ${order.status.displayName}", color = CreamText, fontWeight = FontWeight.Bold)
         if (order.status == OrderStatus.REJECTED) {
             order.rejectionReason?.let { Text("Motivo: ${it.displayName}", color = CreamText) }
         }

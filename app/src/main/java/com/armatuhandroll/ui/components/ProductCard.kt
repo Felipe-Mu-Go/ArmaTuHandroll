@@ -1,5 +1,9 @@
 package com.armatuhandroll.ui.components
 
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.armatuhandroll.ui.util.customizationBackgroundRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,11 +32,17 @@ import com.armatuhandroll.core.util.formatPrice
 internal fun ProductCard(product: Product, available: Boolean, open: Boolean, onAdd: () -> Unit) {
     Card(
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0x995A4636)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xEC271E18)),
         elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+        Image(
+            painter = painterResource(product.customizationBackgroundRes()),
+            contentDescription = null,
+            modifier = Modifier.fillMaxWidth().height(132.dp),
+            contentScale = if (product.id == 1) ContentScale.Fit else ContentScale.Crop
+        )
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -40,6 +50,7 @@ internal fun ProductCard(product: Product, available: Boolean, open: Boolean, on
             ) {
                 Text(
                     product.name,
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF7EFD9)
@@ -53,7 +64,7 @@ internal fun ProductCard(product: Product, available: Boolean, open: Boolean, on
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(product.description, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFF7EFD9))
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = onAdd,
                 enabled = open && available,
@@ -63,7 +74,8 @@ internal fun ProductCard(product: Product, available: Boolean, open: Boolean, on
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFFE9D8B4),
-                    contentColor = Color.Black
+                    contentColor = Color.Black,
+                    disabledContentColor = Color(0xFFFFDB9F)
                 )
             ) {
                 Text(

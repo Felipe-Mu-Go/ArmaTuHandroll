@@ -1,5 +1,7 @@
 package com.armatuhandroll.ui.screens.admin
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,7 +59,7 @@ internal fun AdminOrderDetailScreen(
     onOrderUpdated: (AdminOrder) -> Unit,
     onBack: () -> Unit
 ) {
-    var displayedOrder by remember(order.orderNumber) { mutableStateOf(order) }
+    var displayedOrder by remember(order) { mutableStateOf(order) }
     var isUpdating by remember { mutableStateOf(false) }
     var isRejecting by remember { mutableStateOf(false) }
     var showRejectionSelector by remember { mutableStateOf(false) }
@@ -162,7 +164,7 @@ internal fun AdminOrderDetailScreen(
             onDismissRequest = { if (!isUpdating) showRejectionSelector = false },
             title = { Text("¿Por qué rechazas este pedido?") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     RejectionReason.values().forEach { reason ->
                         Row {
                             RadioButton(
@@ -207,7 +209,7 @@ internal fun AdminOrderDetailScreen(
             onDismissRequest = { if (!isUpdating) showTransferConfirmation = false },
             title = { Text("Verificar transferencia") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("Pedido ${displayedOrder.orderNumber} · ${formatPrice(displayedOrder.totalPaid)}")
                     Row {
                         Checkbox(checked = proofReceived, onCheckedChange = { proofReceived = it })

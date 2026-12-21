@@ -1,5 +1,7 @@
 package com.armatuhandroll.ui.screens.home
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -43,6 +45,7 @@ internal fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -77,10 +80,10 @@ internal fun HomeScreen(
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             IconButton(onClick = onCartClick) {
-                                Text("🛍️", fontSize = 21.sp)
+                                Icon(Icons.Default.ShoppingCart, contentDescription = "Abrir carrito")
                             }
                         }
-                        Badge(
+                        if (cartItemCount > 0) Badge(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(top = 4.dp, end = 4.dp)
@@ -97,39 +100,43 @@ internal fun HomeScreen(
                     .padding(innerPadding)
             ) {
                 ConnectivityBanner(isConnected = isConnected)
-                if (!staleMenu && isConnected) {
-                    val message = when {
-                        !menu.open -> "Local cerrado · puedes consultar tus pedidos"
-                        menu.waitMinutes > 0 -> "Atendiendo · ${menu.waitMinutes} min de espera más la preparación"
-                        else -> "Recibimos pedidos"
-                    }
-                    Text(message, color = if (menu.open) Color(0xFFA7E3B1) else Color(0xFFFFCF86),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                    if (menu.start.isNotBlank()) Text("Horario de ${menu.start} a ${menu.end}", Modifier.padding(horizontal = 16.dp))
-                }
-                if (staleMenu) Text("Menú guardado · verificaremos el precio al confirmar", Modifier.padding(horizontal = 16.dp))
-                if (pendingOrder != null) {
-                    Button(onClick = onCartClick, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        Text("Retomar pedido $pendingOrder")
-                    }
-                }
-                Text(
-                    text = "Productos disponibles",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                )
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(products) { product ->
-                        ProductCard(
-                            product = product,
-                            available = product.id !in menu.disabledProducts,
-                            open = menu.open,
-                            onAdd = { onProductClick(product) }
+                    item {
+                        if (!staleMenu && isConnected) {
+                            val message = when {
+                                !menu.open -> "Local cerrado · puedes consultar tus pedidos"
+                                menu.waitMinutes > 0 -> "Atendiendo · ${menu.waitMinutes} min de espera más la preparación"
+                                else -> "Recibimos pedidos"
+                            }
+                            Text(message, color = if (menu.open) Color(0xFFA7E3B1) else Color(0xFFFFCF86),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                            if (menu.start.isNotBlank()) Text("Horario de ${menu.start} a ${menu.end}", Modifier.padding(horizontal = 16.dp))
+                        }
+                        if (staleMenu) Text("Menú guardado · verificaremos el precio al confirmar", Modifier.padding(horizontal = 16.dp))
+                        if (pendingOrder != null) {
+                            Button(onClick = onCartClick, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                Text("Retomar pedido $pendingOrder")
+                            }
+                        }
+                        Text(
+                            text = "Nuestro menú",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
+                    }
+                    items(products, key = { it.id }) { product ->
+                        Box(Modifier.padding(horizontal = 16.dp)) {
+                            ProductCard(
+                                product = product,
+                                available = product.id !in menu.disabledProducts,
+                                open = menu.open || staleMenu,
+                                onAdd = { onProductClick(product) }
+                            )
+                        }
                     }
                 }
             }

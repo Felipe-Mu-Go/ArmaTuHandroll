@@ -1,6 +1,8 @@
 package com.armatuhandroll.ui.screens.customization
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,7 +50,7 @@ internal fun CustomizedProductScreen(
     }
     val selectedVegetables = remember(initialCustomization) { mutableStateListOf<String>().apply { addAll(initialCustomization?.vegetables.orEmpty().intersect(vegetableOptions.toSet())) } }
     var quantity by remember(initialQuantity, isEditing) {
-        mutableStateOf(if (isEditing) initialQuantity.coerceAtLeast(1) else initialQuantity.coerceAtLeast(0))
+        mutableStateOf(initialQuantity.coerceIn(1, 100))
     }
 
     fun toggleSelection(bucket: MutableList<String>, ingredient: String) {
@@ -88,7 +90,7 @@ internal fun CustomizedProductScreen(
                     title = { Text(if (isEditing) "Edita tu ${product.name}" else "Personaliza tu ${product.name}") },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
-                            Text("⬅️")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver")
                         }
                     }
                 )
@@ -145,7 +147,8 @@ internal fun CustomizedProductScreen(
                             ) {
                                 SecondaryActionButton(
                                     text = "−",
-                                    onClick = { if (quantity > 0) quantity-- },
+                                    onClick = { if (quantity > 1) quantity-- },
+                                    enabled = quantity > 1,
                                     modifier = Modifier.defaultMinSize(minWidth = 54.dp)
                                 )
                                 Text(

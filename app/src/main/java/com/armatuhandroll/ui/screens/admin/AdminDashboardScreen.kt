@@ -1,5 +1,6 @@
 package com.armatuhandroll.ui.screens.admin
 
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -112,7 +113,7 @@ internal fun AdminDashboardScreen(
                 item {
                     IngredientGlassCard {
                         Text(when {
-                            menu == null -> "Consultando disponibilidad…"
+                            menu == null -> "Disponibilidad sin verificar"
                             menu.open -> "Local abierto"
                             menu.enabled -> "Fuera de horario"
                             else -> "Recepción de pedidos pausada"
@@ -162,7 +163,7 @@ internal fun AdminSummaryCards(summary: List<Pair<String, String>>) {
         summary.chunked(2).forEach { entries ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 entries.forEach { (label, value) ->
-                    IngredientGlassCard(modifier = Modifier.weight(1f)) {
+                    IngredientGlassCard(modifier = Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
                         Text(label, color = CreamText)
                         Text(value, color = CreamText, style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold)
@@ -177,12 +178,16 @@ internal fun AdminSummaryCards(summary: List<Pair<String, String>>) {
 private fun DashboardCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
     IngredientGlassCard(
         modifier = Modifier.clickable(onClick = onClick),
-        contentPadding = PaddingValues(20.dp)
+        contentPadding = PaddingValues(16.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = CreamText)
-        Spacer(Modifier.height(10.dp))
-        Text(title, color = CreamText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(description, color = CreamText, style = MaterialTheme.typography.bodyLarge)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Icon(icon, contentDescription = null, tint = CreamText)
+            Column(Modifier.weight(1f)) {
+                Text(title, color = CreamText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(description, color = CreamText.copy(alpha = 0.82f), style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("›", color = CreamText, style = MaterialTheme.typography.headlineSmall)
+        }
     }
 }
 

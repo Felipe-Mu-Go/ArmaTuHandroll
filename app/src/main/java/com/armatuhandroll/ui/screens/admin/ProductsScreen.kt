@@ -59,13 +59,19 @@ private fun PriceField(label: String, price: Int, maximum: Int, enabled: Boolean
 internal fun ProductsScreen(
     loadMenu: suspend () -> Result<ProductCatalog>,
     saveMenu: suspend (ProductCatalog) -> Result<ProductCatalog>,
+    loadSold: suspend () -> Result<Map<String, Int>>,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    var sold by remember { mutableStateOf<Map<String, Int>?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var draft by remember { mutableStateOf<ProductCatalog?>(null) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(revision) {
+        sold = null
+        sold = loadSold().getOrNull()
+    }
     LaunchedEffect(revision) {
         message = null
         draft = null
@@ -83,12 +89,19 @@ internal fun ProductsScreen(
             message = null
         }
         Text("Desactiva lo que se agotó. Los cambios se aplican a pedidos nuevos.", color = CreamText)
+        val top = sold?.maxByOrNull { it.value }
+        Text(when {
+            sold == null -> "Ventas de hoy sin verificar"
+            top == null -> "Todavía no hay unidades vendidas hoy."
+            else -> "Más vendido hoy  ·  ${top.key} × ${top.value}"
+        }, color = CreamText)
         menu.products.forEach { product ->
             IngredientGlassCard {
                 ToggleRow(product.name, product.id !in menu.disabledProducts, !saving) { enabled ->
                     val disabled = if (enabled) menu.disabledProducts - product.id else menu.disabledProducts + product.id
                     edit(menu.copy(disabledProducts = disabled))
                 }
+                sold?.let { Text("Unidades vendidas hoy  ·  ${it[product.name] ?: 0}") }
                 PriceField("Precio base", product.price, 100000, !saving) { price ->
                     edit(menu.copy(products = menu.products.map { if (it.id == product.id) it.copy(price = price) else it }))
                 }
